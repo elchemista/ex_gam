@@ -7,7 +7,7 @@ defmodule ExGAM.Domain.Projection.Rows do
   redundant operational `read_index` is rebuilt by the fold, not serialized as
   an opaque growing blob. Runtime process state is never accepted here.
   """
-  alias ExGAM.Canonical.Value
+  alias ExGAM.Canonical.{Codec, Value}
   alias ExGAM.Domain.Projection.IndexRows
   alias ExGAM.GovernedAct.{Catalog, State}
 
@@ -53,6 +53,31 @@ defmodule ExGAM.Domain.Projection.Rows do
   def map_collections, do: @maps ++ @catalog
   def encode(value), do: Value.encode(value, allowed_structs: @records)
   def decode(bytes), do: Value.decode(bytes, allowed_structs: @records)
+
+  @spectre_tags Map.new(@records, fn module ->
+                  "Elixir.ExGAM." <> name = Atom.to_string(module)
+                  {"Elixir.Spectre.GAM." <> name, module}
+                end)
+
+  @doc """
+  Reads a stored projection row from ExGAM or the embedded Spectre GAM kernel.
+
+  For administrative reads of inactive domains, including before their first
+  recovery. A running domain rebuilds its projection from the verified ledger
+  and uses the current row format. This reader accepts a single namespace per
+  row and returns ExGAM structs.
+  """
+  @spec decode_archived(binary()) :: {:ok, term()} | {:error, term()}
+  def decode_archived(bytes) do
+    case decode(bytes) do
+      {:error, {:disallowed_canonical_struct, _, "Elixir.Spectre.GAM." <> _}} ->
+        Codec.decode_archived_structs(bytes, @spectre_tags)
+
+      result ->
+        result
+    end
+  end
+
   def cursor(projection), do: Map.take(projection, [:revision, :head_digest])
 
   @doc "Streams row changes; unchanged collections keep their shared map without encoding."

@@ -111,10 +111,14 @@ Run `mix docs` to build the API reference at `doc/index.html` and `mix test --wa
 | --- | --- |
 | Caller identity and observed input | Implement `ExGAM.Ingress` with a stable reference, `authenticate/5` and `observe/4`. The ingress derives the principal and trusted bindings from host authentication. |
 | Execution and outcome evidence | Implement `ExGAM.Attempt.Executor` with `executor_ref/0`, `contract_ref/0` and `execute/4`. Use `outcome_evidence/5` to bind the observation to the committed attempt. |
+| Late receipts | Implement `observe/4` from `ExGAM.Attempt.Observer` to reconcile a previous attempt with an independent observation. |
+| Candidate proposals | Implement `ExGAM.Mind` for stateless or stateful deliberation. The Domain checks each proposed candidate against its scope. |
 | Credential release | Implement `ExGAM.Secret.Broker`. The bundled `Passthrough` implementation supports development. A mediated deployment supplies its own broker and credential boundary. |
 | Recognition of the initial authority | Implement `ExGAM.Genesis.Verifier`. The included `Allowlist` checks attestation references recognized by the host. |
+| Definition checks | Implement `verify/2` from `ExGAM.Definition.Verifier` to check a proposed Definition against its Surface. Admission still checks the concrete Act. |
 | Ledger persistence | Implement `ExGAM.Ledger.Store`. ETS, Disk, Mnesia and PostgreSQL adapters ship with the library. |
 | Payload and projection storage | `ExGAM.Payload.Store` manages external content and retention. `ExGAM.Domain.Projection.Store` holds derived state and recovery checkpoints. The ledger remains authoritative. |
+| Recovery policy | Implement `check/2` from `ExGAM.Domain.Recovery.Policy` and optionally `recover/2` and `failed/2` to control resource checks and recovery responses. |
 
 Host-authored code constructs records through their public constructors and sends operations through the `ExGAM` facade. The sequencer, projection internals and raw ledger writer are implementation boundaries. [Storage guide](docs/storage.md) · [Connecting Spectre](docs/spectre.md)
 

@@ -96,21 +96,36 @@ defmodule ExGAM.Canonical.Codec do
   @spec decode_checked(binary(), keyword()) :: {:ok, term()} | {:error, reason()}
   def decode_checked(encoded, opts), do: decode_value(encoded, opts, :gam)
 
+  # The projection archive reader supplies its fixed historical wire tags.
+  @doc false
+  @spec decode_archived_structs(binary(), %{binary() => module()}) ::
+          {:ok, term()} | {:error, reason()}
+  def decode_archived_structs(encoded, tags) when is_binary(encoded) and is_map(tags) do
+    {:ok, context} = context([], :gam)
+    decode_bytes(encoded, %{context | allowed_structs: tags})
+  end
+
   defp decode_value(encoded, opts, profile) when is_binary(encoded) do
     with {:ok, context} <- context(opts, profile),
-         :ok <- encoded_size(encoded, context),
-         {:ok, payload} <- header(encoded),
-         {:ok, value, ""} <- decode_term(payload, context, [], 0),
+         {:ok, value} <- decode_bytes(encoded, context),
          :ok <- verify_encoding(value, encoded, opts, profile) do
+      {:ok, value}
+    end
+  end
+
+  defp decode_value(value, _opts, _profile),
+    do: {:error, {:invalid_canonical_binary, shape(value)}}
+
+  defp decode_bytes(encoded, context) do
+    with :ok <- encoded_size(encoded, context),
+         {:ok, payload} <- header(encoded),
+         {:ok, value, ""} <- decode_term(payload, context, [], 0) do
       {:ok, value}
     else
       {:ok, _value, trailing} -> {:error, {:trailing_canonical_bytes, byte_size(trailing)}}
       {:error, _reason} = error -> error
     end
   end
-
-  defp decode_value(value, _opts, _profile),
-    do: {:error, {:invalid_canonical_binary, shape(value)}}
 
   defp verify_encoding(_value, _encoded, _opts, :gam), do: :ok
 
