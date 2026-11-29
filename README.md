@@ -13,6 +13,27 @@ ExGAM lets an Elixir application check who may perform an operation, record what
 [![Static checks with Credo and Dialyzer](https://img.shields.io/badge/static%20checks-Credo%20%2B%20Dialyzer-40556b)](https://github.com/elchemista/ex_gam/actions/workflows/ci.yml)
 [![Minimum combined test coverage](https://img.shields.io/badge/coverage%20minimum-96%25-33664b)](https://github.com/elchemista/ex_gam/blob/main/mix.exs)
 
+## Installation
+
+Add ExGAM to your application's existing `deps/0` in `mix.exs`.
+
+```elixir
+defp deps do
+  [
+    {:ex_gam, "~> 0.1.1"}
+  ]
+end
+```
+
+From your application directory, fetch the dependency.
+
+```sh
+mix deps.get
+```
+
+Mix starts the ExGAM OTP application with your application. For a local
+checkout next to your application, use `{:ex_gam, path: "../ex_gam"}` instead.
+
 ## Try a governed operation
 
 From a checkout with Elixir 1.19 or 1.20, run the following commands.
@@ -85,7 +106,7 @@ denied.primary.decision.reasons
 
 ## Embed in a Mix application
 
-Add `{:ex_gam, "~> 0.1.1"}` to your dependencies for the Hex release, or `{:ex_gam, path: "../ex_gam"}` for a sibling checkout. Run `mix deps.get`. Mix starts ExGAM's OTP application.
+Start by [installing ExGAM](#installation).
 
 1. **At startup**, supervise the ledger store and start the Domain with your policy and adapters. The demo uses ETS and a local credential broker. For a ledger that survives application restarts, choose a persistent store such as PostgreSQL. Keep the initial policy records so you can reopen the same history. [Storage guide](docs/storage.md)
 2. **At login or job intake**, implement the `authenticate/5` callback of `ExGAM.Ingress` using your existing authentication. In the demo the token identifies the note-writer. In your app the adapter could validate a Phoenix session or a worker credential. Open the Scope for the work. After reconnecting, authenticate again and use `ExGAM.resume_scope/2` for an existing Scope.
