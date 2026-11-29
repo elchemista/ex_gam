@@ -85,7 +85,7 @@ denied.primary.decision.reasons
 
 ## Embed in a Mix application
 
-Add `{:ex_gam, "~> 0.1.0"}` to your dependencies for the Hex release, or `{:ex_gam, path: "../ex_gam"}` for a sibling checkout. Run `mix deps.get`. Mix starts ExGAM's OTP application.
+Add `{:ex_gam, "~> 0.1.1"}` to your dependencies for the Hex release, or `{:ex_gam, path: "../ex_gam"}` for a sibling checkout. Run `mix deps.get`. Mix starts ExGAM's OTP application.
 
 1. **At startup**, supervise the ledger store and start the Domain with your policy and adapters. The demo uses ETS and a local credential broker. For a ledger that survives application restarts, choose a persistent store such as PostgreSQL. Keep the initial policy records so you can reopen the same history. [Storage guide](docs/storage.md)
 2. **At login or job intake**, implement the `authenticate/5` callback of `ExGAM.Ingress` using your existing authentication. In the demo the token identifies the note-writer. In your app the adapter could validate a Phoenix session or a worker credential. Open the Scope for the work. After reconnecting, authenticate again and use `ExGAM.resume_scope/2` for an existing Scope.
@@ -131,4 +131,4 @@ ExGAM was extracted from Spectre. Applications can use it directly with their ow
 
 ## Source and license
 
-Derived from `lib/spectre/gam`, its facade, canonical codec and kernel tests at Spectre commit `83daf2425b73f8249b5ea4579a3605e65cbc5134`. Package version 0.1.0 exposes the inherited governed runtime API version 0.4.0 via `ExGAM.version/0`. Distributed under Apache-2.0. [Upstream source](https://github.com/elchemista/spectre/tree/83daf2425b73f8249b5ea4579a3605e65cbc5134/lib/spectre/gam) · [License](LICENSE)
+Derived from `lib/spectre/gam`, its facade, canonical codec and kernel tests at Spectre commit `83daf2425b73f8249b5ea4579a3605e65cbc5134`. The inherited governed runtime API version is 0.4.0, as reported by `ExGAM.version/0`. Distributed under Apache-2.0. [Upstream source](https://github.com/elchemista/spectre/tree/83daf2425b73f8249b5ea4579a3605e65cbc5134/lib/spectre/gam) · [License](LICENSE)

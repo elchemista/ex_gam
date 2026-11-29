@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1
 
 - Read stored projection rows from the embedded Spectre GAM kernel with `ExGAM.Domain.Projection.Rows.decode_archived/1`.
 
