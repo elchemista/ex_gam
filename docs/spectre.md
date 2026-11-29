@@ -2,7 +2,7 @@
 
 This library hosts the governed kernel and its Domain supervision tree. Spectre continues to own its AgentServer, caller authorization, managed bootstrap policy, ingress, executors, credential integration and result callbacks.
 
-1. Add `{:ex_gam, path: "../../personal/ex_gam"}` to the Spectre Mix dependencies for the current checkout layout. Adjust the relative path when the projects are located elsewhere.
+1. Spectre declares ExGAM as a Hex dependency. To test a local change, the host project can select `{:ex_gam, path: "../../personal/ex_gam", override: true}`, with the path relative to its own `mix.exs`.
 2. At the kernel call sites use `alias ExGAM, as: GAM` or replace qualified `Spectre.GAM.*` references with `ExGAM.*`. Update struct patterns, behaviours, callback types, configured module names and direct registry references together. A struct's module is part of its Elixir type.
 3. Let Mix start the `:ex_gam` application as a dependency. Remove the embedded kernel's child from the Spectre supervision tree when switching over. Keep the host's ledger owner or Repo ahead of any domains using it.
 4. Retain Spectre's host-facing `submit/4`, `revoke/1` and `resolve_duty/4` entry points in its own facade. They send messages to the AgentServer and enforce its caller contract. Underneath, the managed integration calls ExGAM's authenticated domain APIs.
@@ -11,5 +11,10 @@ This library hosts the governed kernel and its Domain supervision tree. Spectre 
 The extraction keeps the SPCV v1 wire format, the existing canonical record tags, hash inputs and built-in contract references, including historical `spectre:` identifiers. Use durable ledger records for handoff. A live PID, struct from the old namespace, checkout capability or in-flight request requires explicit host handling. Application-specific fields containing module names and separately persisted host checkpoints need their own compatibility check.
 
 The projection-load telemetry event in this library is `[:ex_gam, :projection, :load]`. A host that consumes the embedded runtime's telemetry needs to update its subscription.
+
+For offline inspection of a Domain that has not yet reopened, pass its stored
+projection row bytes to `ExGAM.Domain.Projection.Rows.decode_archived/1`. This
+reads rows written by either kernel and returns ExGAM structs. The canonical
+ledger and the stored row bytes stay intact.
 
 The outbox example calls the same `ExGAM` facade as a Spectre adapter. [Run the example](../README.md#try-a-governed-operation)

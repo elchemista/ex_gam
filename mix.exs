@@ -1,7 +1,7 @@
 defmodule ExGAM.MixProject do
   use Mix.Project
 
-  @version "0.1.0"
+  @version "0.1.1"
   @homepage_url "https://spectre.guide/en/governed-act-model"
   @source_url "https://github.com/elchemista/ex_gam"
 

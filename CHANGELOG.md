@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1
+
+- Read stored projection rows from the embedded Spectre GAM kernel with `ExGAM.Domain.Projection.Rows.decode_archived/1`.
+
 ## 0.1.0
 
 First standalone release of the Governed Act Model kernel for Elixir/OTP, extracted from Spectre.
