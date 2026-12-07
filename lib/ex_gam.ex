@@ -137,6 +137,13 @@ defmodule ExGAM do
   `:recovery_timeout` bounds each callback (default 5 seconds). No policy can
   bypass ledger or governed-act validation.
 
+  `:event_handler` accepts a unary function, a module implementing
+  `ExGAM.EventHandler`, or `{module, options}`. `:pubsub` accepts a Phoenix
+  PubSub server or `{server, topic}`. Both receive committed records and
+  structured failures asynchronously. The default topic is `"ex_gam:" <> domain_ref`.
+  Both options default to the corresponding `:ex_gam` application setting.
+  A Domain option takes precedence, including an explicit `nil` to disable delivery.
+
   `:clock_tolerance_ms` bounds wall-clock drift from a boot-local monotonic
   anchor (default 60,000 ms). `:infinity` explicitly disables the fence for
   host-managed/virtual clocks. It cannot verify a bad initial clock reading.
@@ -458,8 +465,12 @@ defmodule ExGAM do
         opts
       )
       when Portable.is_non_empty_binary(presentation_ref) and is_list(opts) do
-    with {:ok, scope, candidate} <- show_candidate(scope, presentation_ref, candidate_attrs),
-         do: propose(scope, candidate, opts)
+    Proposal.run_built(
+      scope,
+      :show_presentation,
+      show_candidate(scope, presentation_ref, candidate_attrs),
+      opts
+    )
   end
 
   def show_presentation(_scope, _presentation_ref, _candidate_attrs, _opts),
@@ -658,6 +669,13 @@ defmodule ExGAM do
   and, for an explicitly refused Candidate, either declared silence or the
   result of one fresh governed fallback Candidate. It never contains the
   internal Grant or checked-out capability, and fallbacks never recurse.
+
+  `:on_result` is a unary function called once in the caller with the final
+  `ExGAM.Proposal.Result` or `ExGAM.Failure`. The governance helpers accept
+  the same option. Returning `{:error, reason}`, raising, throwing or exiting
+  yields `{:error, %ExGAM.Failure{stage: :delivery, result: original_reply}}`.
+  Other returns preserve the original reply. Each invocation runs its own
+  callback, including an idempotent retry.
   """
   @spec propose(Scope.t(), Candidate.t() | map() | keyword(), keyword()) ::
           {:ok, ProposalResult.t()} | {:error, term()}
@@ -699,8 +717,12 @@ defmodule ExGAM do
 
   def register_principal(%Scope{} = scope, principal, candidate_attrs, opts)
       when is_list(opts) do
-    with {:ok, candidate} <- Governance.register_principal(scope, principal, candidate_attrs),
-         do: propose(scope, candidate, opts)
+    Proposal.run_built(
+      scope,
+      :register_principal,
+      Governance.register_principal(scope, principal, candidate_attrs),
+      opts
+    )
   end
 
   def register_principal(_scope, _principal, _candidate_attrs, _opts),
@@ -727,8 +749,12 @@ defmodule ExGAM do
 
   def delegate_mandate(%Scope{} = scope, mandate, candidate_attrs, opts)
       when is_list(opts) do
-    with {:ok, candidate} <- Governance.delegate_mandate(scope, mandate, candidate_attrs),
-         do: propose(scope, candidate, opts)
+    Proposal.run_built(
+      scope,
+      :delegate_mandate,
+      Governance.delegate_mandate(scope, mandate, candidate_attrs),
+      opts
+    )
   end
 
   def delegate_mandate(_scope, _mandate, _candidate_attrs, _opts),
@@ -741,9 +767,12 @@ defmodule ExGAM do
 
   def devolve_mandate(%Scope{} = scope, child_ref, amounts, candidate_attrs, opts)
       when is_list(opts) do
-    with {:ok, candidate} <-
-           Governance.devolve_mandate(scope, child_ref, amounts, candidate_attrs),
-         do: propose(scope, candidate, opts)
+    Proposal.run_built(
+      scope,
+      :devolve_mandate,
+      Governance.devolve_mandate(scope, child_ref, amounts, candidate_attrs),
+      opts
+    )
   end
 
   def devolve_mandate(_scope, _child_ref, _amounts, _candidate_attrs, _opts),
@@ -761,9 +790,12 @@ defmodule ExGAM do
 
   def restrict_mandate(%Scope{} = scope, predecessor_ref, successor, candidate_attrs, opts)
       when is_list(opts) do
-    with {:ok, candidate} <-
-           Governance.restrict_mandate(scope, predecessor_ref, successor, candidate_attrs),
-         do: propose(scope, candidate, opts)
+    Proposal.run_built(
+      scope,
+      :restrict_mandate,
+      Governance.restrict_mandate(scope, predecessor_ref, successor, candidate_attrs),
+      opts
+    )
   end
 
   def restrict_mandate(_scope, _predecessor_ref, _successor, _candidate_attrs, _opts),
@@ -780,9 +812,11 @@ defmodule ExGAM do
 
   def revoke_mandate(%Scope{} = scope, mandate_ref, candidate_attrs, opts)
       when is_list(opts) do
-    with {:ok, scope, target} <- Access.scoped_read(scope, {:mandate, mandate_ref}),
-         {:ok, candidate} <- Governance.revoke_mandate(scope, target, candidate_attrs),
-         do: propose(scope, candidate, opts)
+    candidate =
+      with {:ok, current_scope, target} <- Access.scoped_read(scope, {:mandate, mandate_ref}),
+           do: Governance.revoke_mandate(current_scope, target, candidate_attrs)
+
+    Proposal.run_built(scope, :revoke_mandate, candidate, opts)
   end
 
   def revoke_mandate(_scope, _mandate_ref, _candidate_attrs, _opts),
@@ -799,8 +833,12 @@ defmodule ExGAM do
 
   def dispose_duty(%Scope{} = scope, disposition, candidate_attrs, opts)
       when is_list(opts) do
-    with {:ok, candidate} <- Governance.dispose_duty(scope, disposition, candidate_attrs),
-         do: propose(scope, candidate, opts)
+    Proposal.run_built(
+      scope,
+      :dispose_duty,
+      Governance.dispose_duty(scope, disposition, candidate_attrs),
+      opts
+    )
   end
 
   def dispose_duty(_scope, _disposition, _candidate_attrs, _opts),
@@ -818,9 +856,12 @@ defmodule ExGAM do
 
   def revise_surface(%Scope{} = scope, previous_ref, surface, candidate_attrs, opts)
       when is_list(opts) do
-    with {:ok, candidate} <-
-           Governance.revise_surface(scope, previous_ref, surface, candidate_attrs),
-         do: propose(scope, candidate, opts)
+    Proposal.run_built(
+      scope,
+      :revise_surface,
+      Governance.revise_surface(scope, previous_ref, surface, candidate_attrs),
+      opts
+    )
   end
 
   def revise_surface(_scope, _previous_ref, _surface, _candidate_attrs, _opts),
@@ -838,9 +879,12 @@ defmodule ExGAM do
 
   def revise_host_profile(%Scope{} = scope, previous_ref, profile, candidate_attrs, opts)
       when is_list(opts) do
-    with {:ok, candidate} <-
-           Governance.revise_host_profile(scope, previous_ref, profile, candidate_attrs),
-         do: propose(scope, candidate, opts)
+    Proposal.run_built(
+      scope,
+      :revise_host_profile,
+      Governance.revise_host_profile(scope, previous_ref, profile, candidate_attrs),
+      opts
+    )
   end
 
   def revise_host_profile(_scope, _previous_ref, _profile, _candidate_attrs, _opts),
@@ -857,8 +901,12 @@ defmodule ExGAM do
 
   def revise_definition(%Scope{} = scope, definition, candidate_attrs, opts)
       when is_list(opts) do
-    with {:ok, candidate} <- Governance.revise_definition(scope, definition, candidate_attrs),
-         do: propose(scope, candidate, opts)
+    Proposal.run_built(
+      scope,
+      :revise_definition,
+      Governance.revise_definition(scope, definition, candidate_attrs),
+      opts
+    )
   end
 
   def revise_definition(_scope, _definition, _candidate_attrs, _opts),
@@ -882,9 +930,12 @@ defmodule ExGAM do
         opts
       )
       when is_list(removed_labels) and is_list(opts) do
-    with {:ok, candidate} <-
-           Governance.declassify_evidence(scope, evidence, removed_labels, candidate_attrs),
-         do: propose(scope, candidate, opts)
+    Proposal.run_built(
+      scope,
+      :declassify_evidence,
+      Governance.declassify_evidence(scope, evidence, removed_labels, candidate_attrs),
+      opts
+    )
   end
 
   def declassify_evidence(_scope, _evidence, _removed_labels, _candidate_attrs, _opts),
@@ -901,9 +952,12 @@ defmodule ExGAM do
 
   def request_erasure(%Scope{} = scope, request_attrs, candidate_attrs, opts)
       when is_list(opts) do
-    with {:ok, scope, candidate} <-
-           Access.scoped_read(scope, {:erasure_candidate, request_attrs, candidate_attrs}),
-         do: propose(scope, candidate, opts)
+    Proposal.run_built(
+      scope,
+      :request_erasure,
+      Access.scoped_read(scope, {:erasure_candidate, request_attrs, candidate_attrs}),
+      opts
+    )
   end
 
   def request_erasure(_scope, _request, _candidate_attrs, _opts),

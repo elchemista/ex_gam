@@ -19,6 +19,7 @@ defmodule ExGAM.Domain.Sequencer.State do
 
   defstruct @enforce_keys ++
               [
+                effect_worker: nil,
                 projection_handle: nil,
                 working_time: nil,
                 working_intent: nil,

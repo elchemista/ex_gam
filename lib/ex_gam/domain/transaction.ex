@@ -268,8 +268,8 @@ defmodule ExGAM.Domain.Transaction do
   end
 
   defp recover_after_append(state, prepared) do
-    with {:ok, projection} <-
-           Recovery.confirm_prepared(
+    with {:ok, projection, recorded_at} <-
+           Recovery.confirm_prepared_batch(
              state.store,
              state.projection,
              prepared,
@@ -278,6 +278,14 @@ defmodule ExGAM.Domain.Transaction do
              projection_resume(state)
            ),
          {:ok, projection} <- persist_confirmed(state, projection) do
+      ExGAM.Domain.Effects.committed(
+        state.effect_worker,
+        projection.domain_ref,
+        prepared.receipt,
+        prepared.payloads,
+        recorded_at
+      )
+
       {:ok, projection}
     else
       {:error, reason} -> {:error, {:durable_recovery_failed, reason}}
