@@ -265,6 +265,8 @@ defmodule ExGAM.V04Test.Fixture do
           :context,
           :payload_store,
           :projection_store,
+          :event_handler,
+          :pubsub,
           :late_observer,
           :ingress,
           :ingress_max_concurrency,

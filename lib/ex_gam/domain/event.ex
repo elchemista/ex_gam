@@ -8,6 +8,9 @@ defmodule ExGAM.Domain.Event do
   time. It does not decide whether an event is authorized or whether its
   transition is valid; those are governed-act semantics.
 
+  Live notifications add `domain_ref` and the typed `record` when the event
+  carries one. Use `{domain_ref, revision}` as a delivery identifier.
+
   Keeping the durable grammar here gives both replay paths the same strict
   boundary while allowing them to fold the decoded event independently.
   """
@@ -91,9 +94,21 @@ defmodule ExGAM.Domain.Event do
   @envelope_fields ~w(type identity data schema_version)
 
   @enforce_keys [:type, :identity, :data]
-  defstruct [:type, :identity, :data, :revision, :batch_id, :batch_index, :recorded_at]
+  defstruct [
+    :type,
+    :identity,
+    :data,
+    :domain_ref,
+    :record,
+    :revision,
+    :batch_id,
+    :batch_index,
+    :recorded_at
+  ]
 
   @type t :: %__MODULE__{
+          domain_ref: String.t() | nil,
+          record: struct() | nil,
           type: String.t(),
           identity: String.t(),
           data: map(),
@@ -102,6 +117,34 @@ defmodule ExGAM.Domain.Event do
           batch_index: non_neg_integer() | nil,
           recorded_at: non_neg_integer() | nil
         }
+
+  # Governance changes can embed a successor record beside its causal references.
+  @embedded_records %{
+    "principal_registered" => {"principal", ExGAM.Principal},
+    "mandate_restricted" => {"successor", ExGAM.Mandate},
+    "host_profile_revised" => {"host_profile", ExGAM.HostProfile},
+    "surface_revised" => {"surface", ExGAM.Surface},
+    "definition_revised" => {"definition", ExGAM.Definition}
+  }
+  @record_modules Map.new(@record_events, fn {_kind, {type, module}} -> {type, module} end)
+
+  @doc false
+  def for_delivery(%__MODULE__{type: type, data: data} = event, domain_ref) do
+    record =
+      cond do
+        module = @record_modules[type] ->
+          ExGAM.Canonical.Record.decode(module, data)
+
+        embedded = @embedded_records[type] ->
+          {key, module} = embedded
+          ExGAM.Canonical.Record.decode(module, data[key])
+
+        true ->
+          {:ok, nil}
+      end
+
+    with {:ok, record} <- record, do: {:ok, %{event | domain_ref: domain_ref, record: record}}
+  end
 
   @doc false
   @spec retain_metadata?(t()) :: boolean()

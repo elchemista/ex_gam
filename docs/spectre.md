@@ -18,3 +18,34 @@ reads rows written by either kernel and returns ExGAM structs. The canonical
 ledger and the stored row bytes stay intact.
 
 The outbox example calls the same `ExGAM` facade as a Spectre adapter. [Run the example](../README.md#try-a-governed-operation)
+
+To observe live decisions and approval presentations from Spectre-managed
+Domains, configure `:ex_gam` in the host application's runtime config.
+For example, `config :ex_gam, event_handler: MyApp.Reviews` applies to newly
+started Domains. The handler receives typed records after ledger confirmation.
+Spectre continues to route external consent requests through its approval
+transport. [Event handlers, PubSub and error propagation](../README.md#react-to-decisions-approvals-and-errors)
+
+For example, this handler clause queues an email when a supporting consent
+response is recorded. Match `:contradicts` for a rejection. The presentation
+reference identifies the review and the ledger position identifies the email
+job for deduplication.
+
+```elixir
+def handle_event(
+      %ExGAM.Domain.Event{
+        domain_ref: domain,
+        revision: revision,
+        record: %ExGAM.Evidence{
+          stance: :supports,
+          proposition: %{
+            "contract_ref" => "spectre.presentation.approval.v1",
+            "presentation_ref" => presentation
+          }
+        }
+      },
+      _opts
+    ) do
+  MyApp.ApprovalEmail.enqueue(presentation, key: {domain, revision})
+end
+```

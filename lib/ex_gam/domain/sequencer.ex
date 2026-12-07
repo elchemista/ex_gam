@@ -45,6 +45,7 @@ defmodule ExGAM.Domain.Sequencer do
   alias ExGAM.Domain.{
     Configuration,
     Context,
+    Effects,
     IngressWork,
     Projection,
     Query,
@@ -415,12 +416,15 @@ defmodule ExGAM.Domain.Sequencer do
 
     with {:ok, config} <- Configuration.new(opts),
          {:ok, state} <- load_state(config),
+         {:ok, worker} <- Effects.start_link(config.effects),
+         state = %{state | effect_worker: worker},
          {:ok, projection} <- Transaction.repair_missing_duties(state) do
       {:ok,
        schedule_reconciliation(%{state | projection: projection})
        |> Projection.WorkingSet.release()}
     else
-      {:error, reason} -> {:stop, reason}
+      {:error, reason} ->
+        {:stop, reason}
     end
   end
 
@@ -438,27 +442,38 @@ defmodule ExGAM.Domain.Sequencer do
   end
 
   @impl GenServer
-  def handle_call(:head, from, state), do: dispatch_call(:head, from, state)
+  def handle_call(request, from, state) do
+    case route_call(request, from, state) do
+      {:reply, {:error, reason}, next} = response ->
+        report_failure(next, request, reason)
+        response
+
+      response ->
+        response
+    end
+  end
+
+  defp route_call(:head, from, state), do: dispatch_call(:head, from, state)
 
   # These verified active indexes survive historical projection eviction.
   # Reset readiness must remain readable while the backend is unavailable.
-  def handle_call(:unresolved_duties, _from, state),
+  defp route_call(:unresolved_duties, _from, state),
     do: {:reply, Query.unresolved_duties(state), state}
 
-  def handle_call(request, from, state)
-      when request == :late_observer or
-             (is_tuple(request) and
-                elem(request, 0) in [
-                  :submit,
-                  :submit_activity,
-                  :activity_fence,
-                  :submit_scope_opening,
-                  :execution_route,
-                  :trusted_time
-                ]),
-      do: dispatch_call(request, from, state)
+  defp route_call(request, from, state)
+       when request == :late_observer or
+              (is_tuple(request) and
+                 elem(request, 0) in [
+                   :submit,
+                   :submit_activity,
+                   :activity_fence,
+                   :submit_scope_opening,
+                   :execution_route,
+                   :trusted_time
+                 ]),
+       do: dispatch_call(request, from, state)
 
-  def handle_call(request, from, state) do
+  defp route_call(request, from, state) do
     with_projection(state, request, fn loaded -> dispatch_call(request, from, loaded) end)
   end
 
@@ -786,7 +801,7 @@ defmodule ExGAM.Domain.Sequencer do
     case IngressWork.take(state, ref) do
       {:ok, job, state} ->
         {:reply, reply, state} = finish_ingress(state, job.operation, result)
-        GenServer.reply(job.from, reply)
+        reply_to(state, job.from, job.operation, reply)
         {:noreply, state}
 
       :not_found ->
@@ -796,6 +811,15 @@ defmodule ExGAM.Domain.Sequencer do
 
   def dispatch_info({:DOWN, ref, :process, _pid, reason}, %State{} = state) do
     fail_ingress(state, ref, {:ingress_worker_failed, reason})
+  end
+
+  def dispatch_info({:EXIT, pid, _reason}, %State{effect_worker: pid} = state) when is_pid(pid) do
+    if Process.alive?(pid) do
+      {:noreply, state}
+    else
+      {:ok, worker} = Effects.start_link(state.effects)
+      {:noreply, %{state | effect_worker: worker}}
+    end
   end
 
   # A linked task also sends EXIT, potentially after its result or DOWN was
@@ -838,6 +862,7 @@ defmodule ExGAM.Domain.Sequencer do
         {:noreply, schedule_reconciliation(%{state | projection: projection})}
 
       {:error, reason} ->
+        report_failure(state, :reconcile, reason)
         {:noreply, Control.halt(state, {:reconciliation_failed, reason})}
     end
   end
@@ -846,6 +871,7 @@ defmodule ExGAM.Domain.Sequencer do
 
   @impl GenServer
   def terminate(_reason, state) do
+    if state.effect_worker, do: Process.exit(state.effect_worker, :shutdown)
     IngressWork.stop_all(state)
   end
 
@@ -887,7 +913,7 @@ defmodule ExGAM.Domain.Sequencer do
     case IngressWork.take(state, ref) do
       {:ok, job, state} ->
         IngressWork.stop(job)
-        GenServer.reply(job.from, {:error, reason})
+        reply_to(state, job.from, job.operation, {:error, reason})
         {:noreply, state}
 
       :not_found ->
@@ -939,7 +965,7 @@ defmodule ExGAM.Domain.Sequencer do
     state.pending
     |> :queue.to_list()
     |> Enum.each(fn request ->
-      GenServer.reply(request.from, {:error, {:sequencer_halted, state.halted_reason}})
+      reply_to(state, request.from, :submit, {:error, {:sequencer_halted, state.halted_reason}})
     end)
 
     %{state | pending: :queue.new(), pending_count: 0}
@@ -982,9 +1008,31 @@ defmodule ExGAM.Domain.Sequencer do
 
   defp process_submissions(%State{} = state, requests) do
     {next_state, replies} = AdmissionCommand.run(state, requests)
-    Enum.each(replies, fn {from, reply} -> GenServer.reply(from, reply) end)
+    Enum.each(replies, fn {from, reply} -> reply_to(next_state, from, :submit, reply) end)
     next_state
   end
+
+  defp reply_to(state, from, operation, {:error, reason} = reply) do
+    report_failure(state, operation, reason)
+    GenServer.reply(from, reply)
+  end
+
+  defp reply_to(_state, from, _operation, reply), do: GenServer.reply(from, reply)
+
+  defp report_failure(%{effect_worker: nil}, _request, _reason), do: :ok
+
+  defp report_failure(state, request, reason) do
+    Effects.failed(
+      state.effect_worker,
+      state.projection.domain_ref,
+      operation_name(request),
+      reason
+    )
+  end
+
+  defp operation_name({{:turn, _mind}, _context, _refs}), do: :begin_turn
+  defp operation_name(request) when is_tuple(request), do: elem(request, 0)
+  defp operation_name(operation), do: operation
 
   defp run_after_duty_repair(%State{} = state, command) when is_function(command, 1) do
     case Durability.preflight(state) do

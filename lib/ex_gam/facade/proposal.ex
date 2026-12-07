@@ -6,22 +6,92 @@ defmodule ExGAM.Facade.Proposal do
   # return through ExGAM.propose/3. A fallback is one new governed proposal,
   # never recursion or a retry of an uncertain external effect.
   alias ExGAM.Attempt.Runner
-  alias ExGAM.{Candidate, Fallback, Scope, Surface}
+  alias ExGAM.{Candidate, Domain, Failure, Fallback, Scope, Surface}
   alias ExGAM.Domain.Admission.Fence
-  alias ExGAM.Domain.Sequencer
+  alias ExGAM.Domain.{Effects, Sequencer}
   alias ExGAM.Facade.Access
   alias ExGAM.Proposal.Result, as: ProposalResult
 
-  @execution_options [:sequencer_opts]
+  @execution_options [:sequencer_opts, :on_result]
 
   @doc "Runs a public proposal and its declared, non-recursive fallback through normal admission."
   @spec run(Scope.t(), Candidate.t() | map() | keyword(), keyword()) ::
           {:ok, ProposalResult.t()} | {:error, term()}
   def run(%Scope{} = scope, candidate, opts) when is_list(opts) do
-    with :ok <- validate_public_execution_options(opts), do: run_proposal(scope, candidate, opts)
+    run_built(scope, :propose, {:ok, candidate}, opts)
   end
 
   def run(_scope, _candidate, _opts), do: {:error, :invalid_proposal}
+
+  @doc false
+  def run_built(_scope, operation, {:ok, %Scope{} = current, candidate}, opts),
+    do: run_built(current, operation, {:ok, candidate}, opts)
+
+  def run_built(scope, operation, built, opts) do
+    callback = if Keyword.keyword?(opts), do: Keyword.get(opts, :on_result)
+
+    result =
+      with {:ok, candidate} <- built,
+           :ok <- validate_public_execution_options(opts),
+           :ok <- validate_callback(callback) do
+        run_proposal(scope, candidate, Keyword.delete(opts, :on_result))
+      end
+
+    finish(result, callback, scope, operation)
+  end
+
+  defp finish({:ok, _proposal} = result, callback, _scope, _operation)
+       when not is_function(callback, 1), do: result
+
+  defp finish(result, callback, scope, operation) do
+    domain_ref =
+      case scope.domain do
+        %Domain{ref: ref} -> ref
+        _ -> nil
+      end
+
+    notification =
+      case result do
+        {:ok, proposal} ->
+          proposal
+
+        {:error, reason} ->
+          report(scope, %Failure{
+            stage: :proposal,
+            operation: operation,
+            domain_ref: domain_ref,
+            reason: reason
+          })
+      end
+
+    case is_function(callback, 1) && Effects.invoke(callback, notification) do
+      {:error, reason} ->
+        failure = %Failure{
+          stage: :delivery,
+          operation: :on_result,
+          domain_ref: domain_ref,
+          reason: reason,
+          result: result
+        }
+
+        {:error, report(scope, failure)}
+
+      _ ->
+        result
+    end
+  end
+
+  defp report(scope, failure) do
+    with {:ok, domain} <- Access.resolve_domain(scope.domain) do
+      Effects.report_proposal_failure(domain.server, failure)
+    end
+
+    failure
+  end
+
+  defp validate_callback(nil), do: :ok
+  defp validate_callback(callback) when is_function(callback, 1), do: :ok
+  defp validate_callback(_), do: {:error, :invalid_on_result}
 
   @doc false
   @spec run_activity(Scope.t(), Candidate.t(), reference(), Fence.origin()) ::

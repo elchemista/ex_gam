@@ -20,7 +20,7 @@ Add ExGAM to your application's existing `deps/0` in `mix.exs`.
 ```elixir
 defp deps do
   [
-    {:ex_gam, "~> 0.1.1"}
+    {:ex_gam, "~> 0.1.2"}
   ]
 end
 ```
@@ -142,6 +142,88 @@ Run `mix docs` to build the API reference at `doc/index.html` and `mix test --wa
 | Recovery policy | Implement `check/2` from `ExGAM.Domain.Recovery.Policy` and optionally `recover/2` and `failed/2` to control resource checks and recovery responses. |
 
 Host-authored code constructs records through their public constructors and sends operations through the `ExGAM` facade. The sequencer, projection internals and raw ledger writer are implementation boundaries. [Storage guide](docs/storage.md) · [Connecting Spectre](docs/spectre.md)
+
+## React to decisions, approvals and errors
+
+Pass a function to a single proposal or governance operation. The callback runs
+in the caller after ExGAM has finished the proposal and its declared fallback.
+For example, enqueue a review email when the primary decision is refused.
+
+```elixir
+ExGAM.propose(scope, candidate,
+  on_result: fn
+    %ExGAM.Proposal.Result{primary: %{decision: %{outcome: :refused} = decision}} ->
+      MyApp.ReviewEmail.enqueue(decision.ref)
+
+    _ -> :ok
+  end
+)
+```
+
+A refusal is a recorded decision and returns `{:ok, result}`. Command errors
+propagate as `{:error, reason}`. If the callback itself returns
+`{:error, reason}`, the caller receives
+`{:error, %ExGAM.Failure{stage: :delivery, reason: reason, result: original_reply}}`.
+This also works with `with`. Use the saved reply to retry the email alone.
+The callback runs once per call, including calls that recover an existing decision.
+
+To receive notifications from every Domain your app starts, including those
+created by Spectre, set the defaults in `config/runtime.exs`.
+
+```elixir
+config :ex_gam, pubsub: MyApp.PubSub, event_handler: MyApp.Reviews
+```
+
+You can also configure either destination on `ExGAM.start_domain/3` or the
+Domain child spec. Each explicit option overrides its application default,
+including `nil` to disable that destination. ExGAM derives notifications from
+confirmed ledger entries. Select the records you need with pattern matching.
+
+```elixir
+defmodule MyApp.Reviews do
+  @behaviour ExGAM.EventHandler
+  alias ExGAM.Domain.Event
+
+  @impl true
+  def handle_event(%Event{record: %ExGAM.Presentation{} = presentation}, _opts),
+    do: MyApp.ReviewEmail.enqueue(presentation.ref)
+
+  def handle_event(%ExGAM.Failure{} = failure, _opts),
+    do: MyApp.ErrorReporter.report(failure)
+
+  def handle_event(_event, _opts), do: :ok
+end
+
+options = Keyword.merge(domain_opts, event_handler: MyApp.Reviews, pubsub: MyApp.PubSub)
+Phoenix.PubSub.subscribe(MyApp.PubSub, "ex_gam:" <> domain_ref)
+{:ok, domain} = ExGAM.start_domain(domain_ref, store, options)
+```
+
+`MyApp.ReviewEmail` and the error-reporting function belong to your application.
+A handler can also be `&MyApp.Notifications.handle/1` or `{MyApp.Reviews, opts}`.
+PubSub subscribers receive the same bare `%ExGAM.Domain.Event{}` and
+`%ExGAM.Failure{}` structs. Use `{MyApp.PubSub, "reviews"}` to choose a topic
+or `{driver, server, topic}` for another module implementing `broadcast/3`.
+The host starts PubSub and controls access to the topic, which carries
+domain-wide record data.
+
+A worker delivers live entries in revision order outside the sequencer. An event
+carries the domain, revision, batch coordinates, recording time and canonical
+data. Its `record` field holds the typed record when present. For transitions
+such as `"mandate_revoked"`, match on `type` and `data`. The stream begins with
+live writes after bootstrap. Replay and idempotent reads produce no events.
+Use `{event.domain_ref, event.revision}` to deduplicate downstream jobs.
+Delivery is best-effort. For reliable catch-up, keep a cursor in the consumer
+and read the ledger after its last processed revision.
+
+A Domain command error has `stage: :command`. A failed public proposal reports
+`stage: :proposal`, including validation in the caller when a live Domain can
+be resolved. A failed submission can therefore be observed at both boundaries.
+To report one error per public proposal, match on `:proposal`. Callback or
+publisher failures have `stage: :delivery` and identify the failing destination.
+Asynchronous failures are reported to the handler and the available publisher.
+They leave the command reply intact. An error after an uncertain append retains
+the original reason.
 
 ## The formal model
 
