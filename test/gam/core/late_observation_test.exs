@@ -162,6 +162,21 @@ defmodule ExGAM.Core.LateObservationTest do
     assert_replay(c)
   end
 
+  test "attempt history preserves the initial outcome and only returns directly related records",
+       c do
+    ref = c.initial.attempt.ref
+    assert {:error, :invalid_scope} = ExGAM.attempt_history(nil, ref)
+    assert {:error, :invalid_attempt_ref} = ExGAM.attempt_history(c.scope, "")
+    assert {:error, :unknown_attempt} = ExGAM.attempt_history(c.scope, "absent")
+    assert {:ok, result} = observe(c, %{})
+    before = projection(c)
+    assert {:ok, history} = ExGAM.attempt_history(c.scope, ref)
+    assert history.attempt == c.initial.attempt
+    assert Enum.sort(history.outcomes) == Enum.sort([c.initial.outcome, result.outcome])
+    assert [%{status: :open}] = history.duties
+    assert before == projection(c)
+  end
+
   test "another ambiguous observation keeps resources suspended and the original Duty open", c do
     before = projection(c)
     assert {:ok, result} = observe(c, %{status: :ambiguous})

@@ -690,6 +690,30 @@ defmodule ExGAM do
   def view(_scope), do: {:error, :invalid_scope}
 
   @doc """
+  Reads a single attempted effect in the authenticated Scope. Returns all of its
+  outcomes, including uncertainty and corrections, and directly caused Duties.
+  This query never consumes a Grant or contacts an executor or observer.
+  """
+  @spec attempt_history(Scope.t(), String.t()) :: {:ok, map()} | {:error, term()}
+  def attempt_history(%Scope{} = scope, ref) when is_binary(ref) and ref != "" do
+    with {:ok, view} <- Access.scoped_query(scope, {:selected_view, %{attempt_ref: ref}}),
+         %ExGAM.Attempt{} = attempt <- Enum.find(view.attempts, &(&1.ref == ref)) do
+      {:ok,
+       %{
+         attempt: attempt,
+         outcomes: Enum.filter(view.outcomes, &(&1.attempt_ref == ref)),
+         duties: Enum.filter(view.duties, &(&1.attempt_ref == ref))
+       }}
+    else
+      nil -> {:error, :unknown_attempt}
+      error -> error
+    end
+  end
+
+  def attempt_history(%Scope{}, _), do: {:error, :invalid_attempt_ref}
+  def attempt_history(_, _), do: {:error, :invalid_scope}
+
+  @doc """
   Returns the current capability-free authority inventory for an authenticated Scope.
 
   The result lists Mandates held by the authenticated Principal, their shared

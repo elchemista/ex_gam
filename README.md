@@ -235,3 +235,28 @@ ExGAM was extracted from Spectre. Applications can use it directly with their ow
 ## Source and license
 
 Derived from `lib/spectre/gam`, its facade, canonical codec and kernel tests at Spectre commit `83daf2425b73f8249b5ea4579a3605e65cbc5134`. The inherited governed runtime API version is 0.4.0, as reported by `ExGAM.version/0`. Distributed under Apache-2.0. [Upstream source](https://github.com/elchemista/spectre/tree/83daf2425b73f8249b5ea4579a3605e65cbc5134/lib/spectre/gam) · [License](LICENSE)
+
+### Inspecting an attempted effect
+
+`ExGAM.attempt_history(scope, attempt_ref)` reads one scoped Attempt, its
+Outcomes and the Duties caused by that Attempt. An inaccessible or missing
+Attempt returns `{:error, :unknown_attempt}`. The query is read-only. A later
+receipt can establish what happened while an independent Duty remains open.
+
+### Comparing the formal refund examples
+
+With [GAM](https://github.com/elchemista/gam/tree/0d65278d188223728aaa9802fbb518fde3e7e53d)
+in a sibling checkout, run the shared scenarios through the OTP domain.
+
+```sh
+GAM_FORMAL_PATH=../gam mix test test/gam/core/formal_vectors_test.exs
+```
+
+The tests use the upstream vector expander. They compare admission decisions
+and remaining capacity for `exact_budget`, and retention of an unresolved
+obligation after revocation for `uncertain`. The formal model counts a cost as
+spent at admission. ExGAM distinguishes the reserved amount at admission from
+the suspended amount after an ambiguous execution. The tests compare the
+unavailable amount at each boundary. Evidence in the OTP fixture comes from
+its payment adapter. These comparisons cover two shared invariants and do
+not establish full equivalence of the kernels.
