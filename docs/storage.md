@@ -11,6 +11,41 @@ A domain receives an explicit store as a module or `{module, options}`. Store co
 
 Aliases in this table refer to the adapter modules. The bundled `Mock` can wrap another store to exercise conflicting appends and ambiguous acknowledgements.
 
+## ETS table size
+
+Each Domain has a cursor and an identity index for each committed batch.
+Recent batches each have one data row. Older batches can share a compressed
+page. Duplicate appends reuse the original identity.
+
+```elixir
+alias ExGAM.Ledger.Store.ETS
+{:ok, ledger} = ETS.start_link(compressed: true, hot_entries: 1_000)
+{:ok, head} = ETS.head(domain, server: ledger)
+{:ok, last_ten} = ETS.load_from(domain, max(0, head.revision - 10), server: ledger)
+```
+
+The window counts revisions per Domain. One append can seal one page of
+complete batches, targeting 64 entries or 512 KiB. A single batch is never
+split. The active suffix can exceed the requested minimum at a page boundary
+or after large writes. Reads inflate only the pages they visit. A suffix can
+start inside a batch. A batch read still requires its first revision.
+
+Use `{ETS, name: MyApp.Ledger, compressed: true}` to trade encoding work for
+lower table allocation. Standalone ETS defaults to `compressed: false`.
+`hot_entries` defaults to 1,000 for compressed tables and `:infinity` for
+plain tables. Set it explicitly to select a different policy. A cold read
+returns the original fields, references and digests.
+The table retains the full audit history. Choose a durable backend for
+long-lived Domains and recovery across owner failures. Recreate volatile
+owners when upgrading from a per-Entry table layout.
+
+Run `MIX_ENV=test mix run bench/ets_batches.exs` to append 600 batches of
+six Entries, verify their digest chain and compare table allocation with and
+without compression. The byte count covers ETS words. Large referenced
+binaries and process heaps have separate allocations. Use separate VMs
+for comparisons. The benchmark accepts `BATCHES=2000` and `HOT_ENTRIES=1000`.
+Setting the benchmark variable `HOT_ENTRIES=0` disables the archive.
+
 ## PostgreSQL with an Ecto Repo
 
 Include `:ecto_sql` and `:postgrex` in the **host** dependencies and supervise a Repo using `Ecto.Adapters.Postgres`. ETS and Disk users need neither package. Generate the SQL once using the exact schema and table prefix selected for the domain.
