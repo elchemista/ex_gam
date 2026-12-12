@@ -8,7 +8,7 @@ defmodule ExGAM.Attempt.Runner.Recovery do
   """
 
   alias ExGAM.{Act, Attempt, Decision}
-  alias ExGAM.Attempt.Binding
+  alias ExGAM.Attempt.{Binding, History}
   alias ExGAM.Attempt.Runner.Result
   alias ExGAM.GovernedAct.{DispatchState, ReadIndex, State}
 
@@ -71,7 +71,7 @@ defmodule ExGAM.Attempt.Runner.Recovery do
     |> Enum.reduce([], fn {_ref, evidence}, found ->
       if evidence.bindings === expected_bindings, do: [evidence | found], else: found
     end)
-    |> Enum.sort_by(&event_order(projection, &1.ref))
+    |> Enum.sort_by(&History.event_order(projection, &1.ref))
   end
 
   defp recovered_outcome(projection, act, attempt) do
@@ -79,17 +79,7 @@ defmodule ExGAM.Attempt.Runner.Recovery do
     |> ReadIndex.outcomes_for(:attempt, attempt.ref)
     |> Map.values()
     |> Enum.filter(&(&1.act_ref == act.ref and &1.attempt_ref == attempt.ref))
-    |> Enum.max_by(&event_order(projection, &1.ref), fn -> nil end)
-  end
-
-  defp event_order(projection, ref) do
-    revision =
-      case Map.get(projection.event_metadata, ref) do
-        %{revision: revision} -> revision
-        nil -> 0
-      end
-
-    {revision, ref}
+    |> Enum.max_by(&History.event_order(projection, &1.ref), fn -> nil end)
   end
 
   defp result(decision, act, attempt, evidence, outcome),

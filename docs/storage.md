@@ -11,6 +11,65 @@ A domain receives an explicit store as a module or `{module, options}`. Store co
 
 Aliases in this table refer to the adapter modules. The bundled `Mock` can wrap another store to exercise conflicting appends and ambiguous acknowledgements.
 
+## ETS table size
+
+Each Domain has a cursor and an identity index for each committed batch.
+Recent batches each have one data row. Older batches can share a compressed
+page. Duplicate appends reuse the original identity. The batch index packs
+both SHA-256 digests into 64 bytes. Public lookups return the original hex
+strings and revision range. Each retained identifier has its own backing
+bytes so a short key sliced from a large input does not retain that input.
+
+```elixir
+alias ExGAM.Ledger.Store.ETS
+{:ok, ledger} = ETS.start_link(compressed: true, hot_entries: 1_000)
+{:ok, head} = ETS.head(domain, server: ledger)
+{:ok, last_ten} = ETS.load_from(domain, max(0, head.revision - 10), server: ledger)
+```
+
+The window counts revisions per Domain. One append can seal one page of
+complete batches, targeting 64 entries or 512 KiB. A single batch is never
+split. The active suffix can exceed the requested minimum at a page boundary
+or after large writes. Reads inflate only the pages they visit. A suffix can
+start inside a batch. A batch read still requires its first revision.
+
+During sequential `read_batch/3` calls, the owner keeps the unread tail
+of one immutable page. The next request must match both Domain and revision.
+Another request or one second of inactivity drops the tail. A single oversized
+batch leaves no cached tail. Use `ExGAM.Ledger.Reader.reduce/6` for a verified
+scan. Full loads and exports still materialize the complete history.
+
+Use `{ETS, name: MyApp.Ledger, compressed: true}` to trade encoding work for
+lower table allocation. Standalone ETS defaults to `compressed: false`.
+`hot_entries` defaults to 1,000 for compressed tables and `:infinity` for
+plain tables. Set it explicitly to select a different policy. A cold read
+returns the original fields, references and digests.
+The table retains the full audit history. Choose a durable backend for
+long-lived Domains and recovery across owner failures. Recreate volatile
+owners when upgrading from the per-Entry layout in 0.1.2. Stopping an ETS
+owner discards its ledger. Drain ephemeral work before upgrading and use a
+persistent store for history that must survive a restart.
+
+The window applies to ledger entries only. Each batch retains an identity
+index for replay protection. By default the running Domain also holds its
+projection in memory. For larger histories, supply a separate
+`ExGAM.Domain.Projection.Store` via `:projection_store` to load indexed rows
+as needed. Use `ExGAM.attempt_history/2` for one Attempt. A full
+`ExGAM.view/1` still builds the entire Scope.
+
+Run `MIX_ENV=test mix run bench/ets_batches.exs` to append 600 batches of
+six Entries, verify their digest chain and compare table allocation with and
+without compression. The byte count covers ETS words. Large referenced
+binaries and process heaps have separate allocations. Use separate VMs
+for comparisons. The benchmark accepts `BATCHES=2000`, `BATCH_SIZE=1`
+and `HOT_ENTRIES=1000`. It reports append time in `us` and the time to read
+each indexed batch in order in `read_batch_us`, both in microseconds.
+Setting the benchmark variable `HOT_ENTRIES=0` disables the archive.
+
+Run `MIX_ENV=test mix run bench/attempt_history.exs` to compare the serialized
+size of a full in-memory view with the reply for a single Attempt as the Scope
+grows. The script checks the original Outcome after each group of writes.
+
 ## PostgreSQL with an Ecto Repo
 
 Include `:ecto_sql` and `:postgrex` in the **host** dependencies and supervise a Repo using `Ecto.Adapters.Postgres`. ETS and Disk users need neither package. Generate the SQL once using the exact schema and table prefix selected for the domain.

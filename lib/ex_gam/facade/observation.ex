@@ -89,10 +89,12 @@ defmodule ExGAM.Facade.Observation do
            Runner.Observation.outcome(observation, act, attempt, corrected_ref),
          {:ok, durable} <-
            Access.sequencer_result(
-             fn -> Sequencer.record_outcome(scope.domain.server, outcome, sequencer_opts) end,
+             fn ->
+               Sequencer.record_late_outcome(scope.domain.server, outcome, sequencer_opts)
+             end,
              :late_outcome_commit_failed
            ),
-         true <- Outcome.canonical(durable) == Outcome.canonical(outcome) do
+         true <- Outcome.same_receipt?(outcome, durable) do
       {:ok, %{evidence: recorded_evidence, outcome: durable}}
     else
       false -> {:error, :late_outcome_recovery_mismatch}

@@ -1,0 +1,50 @@
+name: Formal conformance
+
+on:
+  push:
+    branches: [main, feat/governed-recovery]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: formal-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shared-traces:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      MIX_ENV: test
+      GAM_FORMAL_PATH: formal-model
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: elchemista/gam
+          ref: 0d65278d188223728aaa9802fbb518fde3e7e53d
+          path: formal-model
+          persist-credentials: false
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: "1.19.x"
+          otp-version: "28.x"
+      - run: mix deps.get --check-locked
+      - name: Build the reference executable
+        working-directory: formal-model/lean
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y elan
+          lake build gam-run
+          test -x .lake/build/bin/gam-run
+      - name: Validate the upstream suite with Lean
+        run: python3 formal-model/conformance/run.py
+      - name: Compare ExGAM and Lean after every command
+        run: |
+          mix test test/gam/core/formal_vectors_test.exs --warnings-as-errors
+          SPECTRE_TEST_PROJECTION=1 mix test test/gam/core/formal_vectors_test.exs --warnings-as-errors

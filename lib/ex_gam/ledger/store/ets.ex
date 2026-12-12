@@ -8,13 +8,18 @@ defmodule ExGAM.Ledger.Store.ETS do
   intended for development, tests, and ephemeral Domains; it makes no
   durability claim across owner-process failure.
 
-  Cursors, Entries and batch identities occupy separate rows. Appending or
+  Each recent batch has one row for its ordered Entries and one for its identity.
+  A separate cursor tracks the Domain head. Appending or
   looking up an identity never copies prior history onto the owner's heap;
   only load/export reconstruct a complete snapshot. One ETS insert publishes
   the new Entries, cursor and batch identity together.
 
   `:compressed` (default `false`) trades per-row encoding/decoding work for a
   smaller table. It does not change batch visibility or durability guarantees.
+
+  `:hot_entries` keeps a minimum number of recent revisions in ordinary
+  batch rows per Domain. Older complete batches share compressed pages.
+  It defaults to 1,000 with `:compressed` enabled and `:infinity` otherwise.
 
   `:fault_injection` (or `:fault`) may be set to `:before_commit` or
   `:after_commit`. Both return `{:error, :ambiguous}`; the latter installs the
@@ -27,9 +32,18 @@ defmodule ExGAM.Ledger.Store.ETS do
 
   alias ExGAM.Ledger
   alias ExGAM.Ledger.Entry
+  alias ExGAM.Ledger.Store.ETS.Archive
   alias ExGAM.Ledger.Store.Support
 
-  @start_options [:name, :timeout, :debug, :spawn_opt, :hibernate_after, :compressed]
+  @start_options [
+    :name,
+    :timeout,
+    :debug,
+    :spawn_opt,
+    :hibernate_after,
+    :compressed,
+    :hot_entries
+  ]
   @read_options [:server, :timeout]
   @append_options @read_options ++ [:recorded_at, :fault_injection, :fault]
 
@@ -46,7 +60,17 @@ defmodule ExGAM.Ledger.Store.ETS do
   def start_link(opts) when is_list(opts) do
     with :ok <- validate_options(opts, @start_options),
          compressed when is_boolean(compressed) <- Keyword.get(opts, :compressed, false) do
-      GenServer.start_link(__MODULE__, compressed, Keyword.delete(opts, :compressed))
+      keep = Keyword.get(opts, :hot_entries, if(compressed, do: 1_000, else: :infinity))
+
+      if keep == :infinity or (is_integer(keep) and keep > 0) do
+        GenServer.start_link(
+          __MODULE__,
+          {compressed, keep},
+          Keyword.drop(opts, [:compressed, :hot_entries])
+        )
+      else
+        {:error, :invalid_ledger_ets_hot_entries}
+      end
     else
       {:error, _} = error -> error
       _invalid -> {:error, :invalid_ledger_ets_compressed}
@@ -124,14 +148,28 @@ defmodule ExGAM.Ledger.Store.ETS do
   end
 
   @impl GenServer
-  def init(compressed) do
+  def init({compressed, keep}) do
     # Only this owner reads/writes the table; read_concurrency adds no benefit.
-    options = if compressed, do: [:compressed, :set, :protected], else: [:set, :protected]
+    options =
+      if compressed, do: [:compressed, :ordered_set, :protected], else: [:ordered_set, :protected]
+
     table = :ets.new(__MODULE__, options)
-    {:ok, %{table: table}}
+    {:ok, %{table: table, hot_entries: keep}}
   end
 
   @impl GenServer
+  def handle_call(
+        {:read_batch, domain, revision},
+        _from,
+        %{replay: [%Entry{domain_ref: domain, revision: revision} | _] = entries} = state
+      ) do
+    read_at(entries, state)
+  end
+
+  # A non-sequential read or any other operation releases the previous page.
+  def handle_call(request, from, %{replay: _} = state),
+    do: handle_call(request, from, Map.delete(state, :replay))
+
   def handle_call(
         {:append, domain_ref, batch_id, payloads, expected_revision, opts},
         _from,
@@ -175,36 +213,55 @@ defmodule ExGAM.Ledger.Store.ETS do
   end
 
   def handle_call({:read_batch, domain_ref, first_revision}, _from, state) do
-    reply =
-      with {:ok, first} <- lookup(state.table, {:entry, domain_ref, first_revision}),
-           :ok <- Entry.verify(first),
-           true <- first.batch_index === 0 do
-        last_revision = first_revision + first.batch_size - 1
+    case lookup(state.table, {:domain, domain_ref}) do
+      {:ok, %{revision: head}} when first_revision <= head ->
+        read_at(Archive.from(state.table, domain_ref, first_revision), state)
 
-        entries =
-          Enum.map(first_revision..last_revision, fn revision ->
-            :ets.lookup_element(state.table, {:entry, domain_ref, revision}, 2)
-          end)
-
-        {:ok,
-         %{
-           domain_ref: domain_ref,
-           revision: last_revision,
-           head_digest: List.last(entries).digest,
-           entries: entries,
-           recovery: nil
-         }}
-      else
-        false -> {:error, :ledger_cursor_inside_batch}
-        other -> other
-      end
-
-    {:reply, reply, state}
+      _ ->
+        {:reply, :not_found, state}
+    end
   end
 
   def handle_call({:lookup_batch, domain_ref, batch_id}, _from, state) do
-    {:reply, lookup(state.table, {:batch, domain_ref, batch_id}), state}
+    {:reply, batch_info(state.table, domain_ref, batch_id), state}
   end
+
+  @impl GenServer
+  def handle_info(:timeout, %{replay: _} = state),
+    do: {:noreply, Map.delete(state, :replay), :hibernate}
+
+  def handle_info(_message, state), do: {:noreply, Map.delete(state, :replay)}
+
+  @impl GenServer
+  def format_status(status), do: %{status | state: Map.delete(status.state, :replay)}
+
+  # A verified traversal asks for exactly the next batch. Keep only the unread
+  # tail of one immutable page across these calls, never one page per Domain.
+  # A batch larger than the normal page budget is stored alone and leaves no tail.
+  defp read_at([%Entry{batch_index: 0} = first | _] = page, state) do
+    case Entry.verify(first) do
+      :ok ->
+        {entries, rest} = Enum.split(page, first.batch_size)
+        last = List.last(entries)
+
+        snapshot = %{
+          domain_ref: first.domain_ref,
+          revision: last.revision,
+          head_digest: last.digest,
+          entries: entries,
+          recovery: nil
+        }
+
+        if rest == [],
+          do: {:reply, {:ok, snapshot}, Map.delete(state, :replay)},
+          else: {:reply, {:ok, snapshot}, Map.put(state, :replay, rest), 1_000}
+
+      error ->
+        {:reply, error, Map.delete(state, :replay)}
+    end
+  end
+
+  defp read_at(_, state), do: {:reply, {:error, :ledger_cursor_inside_batch}, state}
 
   @spec append_batch(
           map(),
@@ -267,6 +324,11 @@ defmodule ExGAM.Ledger.Store.ETS do
          identity,
          fault
        ) do
+    # Domain and batch keys survive even after the payload is archived.
+    # A short slice of a transport frame must not pin that frame indefinitely.
+    domain_ref = detach_key(domain_ref)
+    batch_id = detach_key(batch_id)
+
     case Entry.build_batch(
            domain_ref,
            batch_id,
@@ -278,15 +340,16 @@ defmodule ExGAM.Ledger.Store.ETS do
       {:ok, entries} ->
         last = List.last(entries)
         cursor = %{revision: last.revision, head_digest: last.digest}
-        info = Support.batch_info(batch_id, identity, expected_revision, last)
+        info = {expected_revision, last.revision, pack_digests(identity, last.digest)}
 
         rows = [
           {{:domain, domain_ref}, cursor},
-          {{:batch, domain_ref, batch_id}, info}
-          | Enum.map(entries, &{{:entry, domain_ref, &1.revision}, &1})
+          {{:batch, domain_ref, batch_id}, info},
+          {{:entries, domain_ref, expected_revision + 1}, entries}
         ]
 
         true = :ets.insert(state.table, rows)
+        :ok = Archive.rotate(state.table, domain_ref, last.revision, state.hot_entries)
         reply = if fault == :after_commit, do: {:error, :ambiguous}, else: {:ok, last.revision}
         {reply, state}
 
@@ -303,6 +366,10 @@ defmodule ExGAM.Ledger.Store.ETS do
     end
   end
 
+  defp detach_key(key) do
+    if :binary.referenced_byte_size(key) > byte_size(key), do: :binary.copy(key), else: key
+  end
+
   # The shared append classifier only needs the current cursor and the requested
   # identity. No historical entries or other batch identities enter this context.
   defp append_context(table, domain_ref, batch_id) do
@@ -313,7 +380,7 @@ defmodule ExGAM.Ledger.Store.ETS do
       end
 
     batches =
-      case lookup(table, {:batch, domain_ref, batch_id}) do
+      case batch_info(table, domain_ref, batch_id) do
         {:ok, info} -> %{batch_id => info}
         :not_found -> %{}
       end
@@ -321,19 +388,61 @@ defmodule ExGAM.Ledger.Store.ETS do
     Map.put(cursor, :batches, batches)
   end
 
+  # Preserve both complete SHA-256 digests in one 64-byte value. The public
+  # batch metadata still uses the original canonical lowercase hex strings.
+  defp pack_digests(identity, digest), do: :binary.decode_hex(identity <> digest)
+
+  defp batch_info(table, domain_ref, id) do
+    case lookup(table, {:batch, domain_ref, id}) do
+      {:ok, {expected, last, <<identity::binary-size(32), digest::binary-size(32)>>}} ->
+        info(
+          id,
+          Base.encode16(identity, case: :lower),
+          expected,
+          last,
+          Base.encode16(digest, case: :lower)
+        )
+
+      {:ok, {identity, expected, last, digest}} ->
+        info(id, identity, expected, last, digest)
+
+      :not_found ->
+        :not_found
+    end
+  end
+
+  defp info(id, identity, expected, last, digest),
+    do:
+      {:ok,
+       Support.batch_info(id, identity, expected, expected + 1, last, last - expected, digest)}
+
   defp load_snapshot(table, domain_ref, after_revision \\ 0) do
     case lookup(table, {:domain, domain_ref}) do
       {:ok, cursor} ->
-        entries =
-          Enum.map((after_revision + 1)..cursor.revision//1, fn revision ->
-            :ets.lookup_element(table, {:entry, domain_ref, revision}, 2)
-          end)
+        entries = suffix(table, domain_ref, after_revision, cursor.revision)
 
         {:ok, Map.merge(cursor, %{domain_ref: domain_ref, entries: entries, recovery: nil})}
 
       :not_found ->
         :not_found
     end
+  end
+
+  # load_from/3 permits a cursor inside a batch. Seek directly to the
+  # containing row and skip only its consumed prefix, never earlier history.
+  defp suffix(_, _, after_revision, head) when after_revision >= head, do: []
+
+  defp suffix(table, domain, after_revision, head) do
+    (after_revision + 1)
+    |> Stream.unfold(fn
+      revision when revision > head ->
+        nil
+
+      revision ->
+        page = Archive.from(table, domain, revision)
+        {page, revision + length(page)}
+    end)
+    |> Enum.concat()
   end
 
   defp lookup(table, key) do

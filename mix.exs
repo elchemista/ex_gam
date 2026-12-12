@@ -1,7 +1,7 @@
 defmodule ExGAM.MixProject do
   use Mix.Project
 
-  @version "0.1.2"
+  @version "0.1.3"
   @homepage_url "https://spectre.guide/en/governed-act-model"
   @source_url "https://github.com/elchemista/ex_gam"
 
@@ -27,7 +27,14 @@ defmodule ExGAM.MixProject do
         main: "readme",
         source_ref: @version,
         assets: %{"examples" => "examples"},
-        extras: ["README.md", "docs/storage.md", "docs/spectre.md", "CHANGELOG.md", "LICENSE"],
+        extras: [
+          "README.md",
+          "docs/storage.md",
+          "docs/spectre.md",
+          "docs/conformance.md",
+          "CHANGELOG.md",
+          "LICENSE"
+        ],
         groups_for_modules: [
           "Host API": [ExGAM, ExGAM.Domain, ExGAM.Scope, ExGAM.Proposal.Result, ExGAM.Audit],
           "Host behaviours": [

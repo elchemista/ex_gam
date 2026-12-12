@@ -120,6 +120,16 @@ defmodule ExGAM.Domain.Query do
     end
   end
 
+  defp read(state, scope, {:attempt_history, attempt_ref}) do
+    case read(state, scope, {:late_observation, attempt_ref}) do
+      {:ok, {_act, attempt}} ->
+        {:ok, ExGAM.Attempt.History.from_projection(state.projection, attempt)}
+
+      {:error, _} ->
+        {:error, :unknown_attempt}
+    end
+  end
+
   defp read(state, scope, {:late_observation, attempt_ref}) do
     projection = state.projection
 

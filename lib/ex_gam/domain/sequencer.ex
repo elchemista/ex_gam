@@ -211,6 +211,12 @@ defmodule ExGAM.Domain.Sequencer do
   def record_outcome(_server, _outcome, _opts), do: {:error, :invalid_outcome_options}
 
   @doc false
+  @spec record_late_outcome(GenServer.server(), Outcome.t(), keyword()) ::
+          {:ok, Outcome.t()} | {:error, term()}
+  def record_late_outcome(server, %Outcome{} = outcome, opts) when is_list(opts),
+    do: call(server, {:record_late_outcome, outcome, opts}, opts, :invalid_outcome_options)
+
+  @doc false
   @spec observe(GenServer.server(), SubmissionContext.t(), term(), keyword()) ::
           {:ok, [Evidence.t()]} | {:error, term()}
   def observe(server, context, input, opts \\ [])
@@ -664,6 +670,10 @@ defmodule ExGAM.Domain.Sequencer do
 
   def dispatch_call({:record_outcome, input, opts}, _from, %State{} = state) do
     validated_command_reply(state, opts, &ObservationCommand.record(&1, input))
+  end
+
+  def dispatch_call({:record_late_outcome, input, opts}, _from, %State{} = state) do
+    validated_command_reply(state, opts, &ObservationCommand.record(&1, input, :late))
   end
 
   def dispatch_call({:observe, context, input, opts}, from, %State{} = state),

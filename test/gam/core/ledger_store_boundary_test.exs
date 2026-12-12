@@ -61,6 +61,101 @@ defmodule ExGAM.Core.LedgerStoreBoundaryTest do
     }
   end
 
+  test "ETS stores one payload row per batch and seeks inside it without changing logical revisions",
+       c do
+    opts = [server: c.server]
+    assert {:ok, 4} = Store.append(c.backing, "tenant-A", "second", c.payloads, 2, recorded_at: 2)
+    assert {:ok, 4} = Store.append(c.backing, "tenant-A", "second", c.payloads, 2, recorded_at: 2)
+    # Two domains, three batches, three idempotency records.
+    assert :ets.info(:sys.get_state(c.server).table, :size) == 8
+    assert {:ok, snapshot} = ETS.load("tenant-A", opts)
+    assert {:ok, _} = Ledger.verify_snapshot(snapshot)
+
+    for position <- 0..5 do
+      assert {:ok, part} = ETS.load_from("tenant-A", position, opts)
+      assert part.entries == Enum.drop(snapshot.entries, position)
+      assert part.head_digest == snapshot.head_digest
+    end
+
+    assert {:ok, %{entries: entries}} = ETS.read_batch("tenant-A", 3, opts)
+    assert entries == Enum.drop(snapshot.entries, 2)
+    assert {:error, :ledger_cursor_inside_batch} = ETS.read_batch("tenant-A", 4, opts)
+    assert :not_found = ETS.read_batch("tenant-A", 5, opts)
+    assert :not_found = ETS.read_batch("absent", 1, opts)
+  end
+
+  test "cold pages preserve batch boundaries, revisions, digest chain and retries across Domains" do
+    {:ok, pid} = ETS.start_link(hot_entries: 4, compressed: true)
+    opts = [server: pid]
+    table = :sys.get_state(pid).table
+    payloads = [%{"value" => "original"}, %{"value" => "other"}]
+
+    for domain <- ["a", "b"], n <- 0..5 do
+      revision = 2 * n
+
+      assert {:ok, _} =
+               ETS.append(domain, "id-#{n}", payloads, revision, opts ++ [recorded_at: 1])
+    end
+
+    for domain <- ["a", "b"] do
+      assert [{_, page}] = :ets.lookup(table, {:archive, domain, 1})
+      assert is_binary(page)
+      assert :ets.lookup(table, {:entries, domain, 3}) == []
+      assert [{_, [_, _]}] = :ets.lookup(table, {:entries, domain, 9})
+      assert {:ok, full} = ETS.load(domain, opts)
+      assert {:ok, _} = Ledger.verify_snapshot(full)
+
+      for offset <- 0..12 do
+        assert {:ok, suffix} = ETS.load_from(domain, offset, opts)
+        assert suffix.entries == Enum.drop(full.entries, offset)
+      end
+
+      for n <- 0..5 do
+        assert {:ok, batch} = ETS.read_batch(domain, 2 * n + 1, opts)
+        assert batch.entries == Enum.slice(full.entries, 2 * n, 2)
+        assert {:error, :ledger_cursor_inside_batch} = ETS.read_batch(domain, 2 * n + 2, opts)
+      end
+
+      assert {:ok, 2} = ETS.append(domain, "id-0", payloads, 0, opts ++ [recorded_at: 1])
+
+      assert {:error, _} =
+               ETS.append(domain, "id-0", [%{"other" => 1}], 0, opts ++ [recorded_at: 1])
+
+      assert {:ok, ^full} = ETS.load(domain, opts)
+    end
+
+    GenServer.stop(pid)
+  end
+
+  test "an old batch stays intact until its last entry leaves the hot window" do
+    assert {:error, :invalid_ledger_ets_hot_entries} = ETS.start_link(hot_entries: 0)
+    {:ok, pid} = ETS.start_link(hot_entries: 2)
+    table = :sys.get_state(pid).table
+    opts = [server: pid]
+
+    assert {:ok, 4} =
+             ETS.append("d", "first", List.duplicate(%{"n" => 1}, 4), 0, opts ++ [recorded_at: 1])
+
+    assert {:ok, 5} = ETS.append("d", "next", [%{"n" => 2}], 4, opts ++ [recorded_at: 1])
+    assert [] == :ets.lookup(table, {:archive, "d", 1})
+
+    assert {:error, :ambiguous} =
+             ETS.append(
+               "d",
+               "end",
+               [%{"n" => 3}],
+               5,
+               opts ++ [recorded_at: 1, fault: :after_commit]
+             )
+
+    assert {:ok, 6} = ETS.append("d", "end", [%{"n" => 3}], 5, opts ++ [recorded_at: 1])
+    assert [{_, data}] = :ets.lookup(table, {:archive, "d", 1})
+    assert is_binary(data)
+    assert {:ok, snapshot} = ETS.load("d", opts)
+    assert {:ok, _} = Ledger.verify_snapshot(snapshot)
+    GenServer.stop(pid)
+  end
+
   test "normalization preserves host options without executing callbacks" do
     config = host(:raise, timeout: 123)
     assert Store.normalize(config) == {:ok, config}

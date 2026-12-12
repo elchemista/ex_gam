@@ -44,3 +44,13 @@ stored = Backend.notes(app.outbox)
 ^uncertain_ref = uncertain.primary.act.ref
 %{{"outbox:notes", ^uncertain_ref} => "follow up"} = Backend.notes(app.outbox)
 IO.inspect(duty.class, label: "Open duty for the reviewer")
+
+# Look up the stored note. Even a redelivered receipt uses the same Attempt.
+attempt_ref = uncertain.primary.attempt.ref
+notes = Backend.notes(app.outbox)
+{:ok, receipt} = ExGAM.record_late_observation(scope, attempt_ref, :lookup)
+{:ok, ^receipt} = ExGAM.record_late_observation(scope, attempt_ref, :lookup)
+{:ok, history} = ExGAM.attempt_history(scope, attempt_ref)
+[:ambiguous, :succeeded] = IO.inspect(Enum.map(history.outcomes, & &1.status), label: "History")
+[^duty] = history.duties
+^notes = Backend.notes(app.outbox)

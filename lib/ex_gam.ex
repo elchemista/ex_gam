@@ -506,6 +506,12 @@ defmodule ExGAM do
 
   The observer may verify a receipt or query the external system, but it receives
   no execution capability. A request cannot replace the configured adapter.
+
+  If an observer verifies the same receipt again, preserve its original Evidence
+  (including its observation time) and details reference. Redelivery with the
+  same nonempty Evidence references, status and correction target returns the
+  original Outcome even when the Domain clock has advanced. A new measurement
+  with different Evidence is a separate observation.
   """
   @spec record_late_observation(Scope.t(), String.t(), term(), keyword()) ::
           {:ok, %{evidence: [Evidence.t()], outcome: Outcome.t()}} | {:error, term()}
@@ -688,6 +694,25 @@ defmodule ExGAM do
   end
 
   def view(_scope), do: {:error, :invalid_scope}
+
+  @doc """
+  Reads a single attempted effect in the authenticated Scope.
+
+  Outcomes and directly caused Duties are returned in ledger order, oldest
+  first. The Domain reads the Attempt's indexes without materializing the
+  full Scope view. An absent Attempt and one belonging to a different Scope
+  both return `{:error, :unknown_attempt}`. This read never invokes the executor
+  or observer.
+  """
+  @spec attempt_history(Scope.t(), String.t()) ::
+          {:ok, %{attempt: ExGAM.Attempt.t(), outcomes: [Outcome.t()], duties: [ExGAM.Duty.t()]}}
+          | {:error, term()}
+  def attempt_history(%Scope{} = scope, ref) when is_binary(ref) and ref != "" do
+    Access.scoped_query(scope, {:attempt_history, ref})
+  end
+
+  def attempt_history(%Scope{}, _), do: {:error, :invalid_attempt_ref}
+  def attempt_history(_, _), do: {:error, :invalid_scope}
 
   @doc """
   Returns the current capability-free authority inventory for an authenticated Scope.

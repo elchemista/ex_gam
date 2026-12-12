@@ -21,7 +21,7 @@ defmodule Outbox.Ingress do
     end
   end
 
-  # This example only accepts outcome evidence produced by its own executor.
+  # Only the configured executor and receipt observer attest to writes.
   @impl true
   def observe(_context, _input, _now, _opts), do: {:error, :unsupported_observation}
 end
@@ -29,13 +29,25 @@ end
 # A stand-in for the application's database. It can store a note and then lose
 # the acknowledgement, as a remote database might during a connection failure.
 defmodule Outbox.Backend do
-  def start_link, do: Agent.start_link(fn -> %{notes: %{}, next_reply: :ok} end)
-  def notes(outbox), do: Agent.get(outbox, & &1.notes)
+  def start_link do
+    Agent.start_link(fn -> %{notes: %{}, next_reply: :ok} end, name: __MODULE__)
+  end
+
+  def notes(outbox) do
+    Agent.get(outbox, fn state ->
+      Map.new(state.notes, fn {key, {text, _stored_at}} -> {key, text} end)
+    end)
+  end
+
+  def lookup(destination, act_ref) do
+    Agent.get(__MODULE__, &Map.fetch(&1.notes, {destination, act_ref}))
+  end
+
   def lose_next_reply(outbox), do: Agent.update(outbox, &%{&1 | next_reply: :timeout})
 
   def append(outbox, destination, act_ref, text) do
     Agent.get_and_update(outbox, fn state ->
-      notes = Map.put(state.notes, {destination, act_ref}, text)
+      notes = Map.put(state.notes, {destination, act_ref}, {text, ExGAM.Clock.System.now()})
       {state.next_reply, %{notes: notes, next_reply: :ok}}
     end)
   end
@@ -73,6 +85,32 @@ defmodule Outbox.Executor do
         {:error, :ambiguous, %{evidence: [], details_ref: "outbox:missing-reply:" <> act.ref}}
     end
   end
+end
+
+# Read the original database record. Request input cannot choose the database
+# or assert success. Missing data leaves the write uncertain.
+defmodule Outbox.Observer do
+  @behaviour ExGAM.Attempt.Observer
+
+  @impl true
+  def observe(act, attempt, :lookup, _opts) do
+    %{"destination" => destination, "text" => text} = act.consequence
+
+    case Outbox.Backend.lookup(destination, act.ref) do
+      {:ok, {^text, stored_at}} ->
+        {:ok, evidence} =
+          ExGAM.Attempt.Executor.outcome_evidence(act, attempt, :succeeded, stored_at,
+            payload: %{"stored_note_ref" => act.ref}
+          )
+
+        {:ok, :succeeded, nil, %{evidence: [evidence], details_ref: "outbox:stored:" <> act.ref}}
+
+      _ ->
+        {:error, :unverified_write}
+    end
+  end
+
+  def observe(_, _, _, _), do: {:error, :unsupported_lookup}
 end
 
 # Application policy. The owner grants the note-writer one operation on one
@@ -194,6 +232,7 @@ defmodule Outbox.Example do
         [
           ingress: Outbox.Ingress,
           executors: [Outbox.Executor],
+          late_observer: Outbox.Observer,
           broker: broker,
           checkout_receipt_secret: secret
         ]

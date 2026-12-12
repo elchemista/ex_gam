@@ -162,6 +162,88 @@ defmodule ExGAM.Core.LateObservationTest do
     assert_replay(c)
   end
 
+  test "attempt history preserves the initial outcome and only returns directly related records",
+       c do
+    ref = c.initial.attempt.ref
+    assert {:error, :invalid_scope} = ExGAM.attempt_history(nil, ref)
+    assert {:error, :invalid_attempt_ref} = ExGAM.attempt_history(c.scope, "")
+    assert {:error, :unknown_attempt} = ExGAM.attempt_history(c.scope, "absent")
+    assert {:ok, result} = observe(c, %{})
+    before = projection(c)
+    assert {:ok, history} = ExGAM.attempt_history(c.scope, ref)
+    assert history.attempt == c.initial.attempt
+    assert history.outcomes == [c.initial.outcome, result.outcome]
+    assert [%{status: :open}] = history.duties
+    assert before == projection(c)
+  end
+
+  for status <- [:succeeded, :ambiguous] do
+    test "redelivery of the same #{status} receipt after time advances preserves its first outcome",
+         c do
+      input = %{status: unquote(status), observed_at: Runtime.now()}
+      assert {:ok, first} = observe(c, input)
+      before = projection(c)
+      Runtime.set_time(Runtime.now() + 5_000)
+      assert {:ok, ^first} = observe(c, input)
+      assert projection(c) == before
+      assert_replay(c)
+    end
+  end
+
+  test "a second ambiguous receipt with new evidence remains in history", c do
+    assert {:ok, first} = observe(c, %{status: :ambiguous})
+    Runtime.set_time(Runtime.now() + 1_000)
+    assert {:ok, next} = observe(c, %{status: :ambiguous})
+    refute first.outcome.evidence_refs == next.outcome.evidence_refs
+    assert {:ok, history} = ExGAM.attempt_history(c.scope, c.initial.attempt.ref)
+    assert history.outcomes == [c.initial.outcome, first.outcome, next.outcome]
+    assert_replay(c)
+  end
+
+  test "an empty observation cannot identify an earlier receipt", c do
+    input = %{status: :ambiguous, empty_evidence: true}
+    assert {:ok, first} = observe(c, input)
+    Runtime.set_time(Runtime.now() + 1_000)
+    assert {:ok, second} = observe(c, input)
+    refute first.outcome.ref == second.outcome.ref
+    assert {:ok, history} = ExGAM.attempt_history(c.scope, c.initial.attempt.ref)
+    assert history.outcomes == [c.initial.outcome, first.outcome, second.outcome]
+    assert_replay(c)
+  end
+
+  test "a changed receipt or explicit Outcome cannot bypass definitive history", c do
+    input = %{observed_at: Runtime.now()}
+    assert {:ok, first} = observe(c, input)
+    before = projection(c)
+    Runtime.set_time(Runtime.now() + 1_000)
+
+    assert {:error, {:attempt_already_has_definitive_outcome, _, _, :succeeded}} =
+             observe(c, Map.put(input, :metadata, %{details_ref: "receipt:other"}))
+
+    other = %{first.outcome | ref: nil, observed_at: Runtime.now()}
+
+    assert {:error, {:attempt_already_has_definitive_outcome, _, _, :succeeded}} =
+             ExGAM.record_outcome(c.scope, other)
+
+    assert projection(c) == before
+    assert_replay(c)
+  end
+
+  test "invalid timeouts fail before invoking the observer", c do
+    before = projection(c)
+
+    for timeout <- [:oops, -1, nil] do
+      assert {:error, :invalid_sequencer_timeout} =
+               ExGAM.record_late_observation(c.scope, c.initial.attempt.ref, %{},
+                 observer_opts: [observer: self()],
+                 sequencer_opts: [timeout: timeout]
+               )
+    end
+
+    refute_received {:observed, _, _, _, _, _}
+    assert projection(c) == before
+  end
+
   test "another ambiguous observation keeps resources suspended and the original Duty open", c do
     before = projection(c)
     assert {:ok, result} = observe(c, %{status: :ambiguous})
@@ -298,6 +380,8 @@ defmodule ExGAM.Core.LateObservationTest do
 
     before = projection(c)
 
+    assert {:error, :unknown_attempt} = ExGAM.attempt_history(admin, c.initial.attempt.ref)
+
     assert {:error, :late_observation_cause_mismatch} =
              ExGAM.record_late_observation(admin, c.initial.attempt.ref, %{},
                observer_opts: [observer: self()]
@@ -344,7 +428,12 @@ defmodule ExGAM.Core.LateObservationTest do
   @tag initial: :definitive_no_effect
   test "a contradicted no-effect report recontains released resources and opens a Duty", c do
     assert account(c).available == 10_000
-    assert {:ok, result} = observe(c, %{corrected_ref: c.initial.outcome.ref})
+    input = %{corrected_ref: c.initial.outcome.ref, observed_at: Runtime.now()}
+    assert {:ok, result} = observe(c, input)
+    before = projection(c)
+    Runtime.set_time(Runtime.now() + 1_000)
+    assert {:ok, ^result} = observe(c, input)
+    assert projection(c) == before
     assert result.outcome.status == :succeeded
     assert result.outcome.contradicts_outcome_ref == c.initial.outcome.ref
     assert account(c).available == 8000
@@ -426,11 +515,18 @@ defmodule ExGAM.Core.LateObservationTest do
   end
 
   test "recovery preserves both late settlement and the original ambiguous Duty", c do
-    assert {:ok, _} = observe(c, %{})
+    input = %{observed_at: Runtime.now()}
+    assert {:ok, receipt} = observe(c, input)
+    assert {:ok, history} = ExGAM.attempt_history(c.scope, c.initial.attempt.ref)
     before = projection(c)
     GenServer.stop(c.fixture.server)
-    recovered = Fixture.restart_domain(c.fixture, generation: 8)
+    recovered = Fixture.restart_domain(c.fixture)
     on_exit(fn -> Fixture.stop_process(recovered.server) end)
+    assert {:ok, domain} = ExGAM.lookup_domain(recovered.refs.domain)
+    assert {:ok, scope} = ExGAM.resume_scope(domain, Fixture.context(recovered))
+    Runtime.set_time(Runtime.now() + 5_000)
+    assert {:ok, ^history} = ExGAM.attempt_history(scope, c.initial.attempt.ref)
+    assert {:ok, ^receipt} = observe(%{c | scope: scope}, input)
     assert Sequencer.projection(recovered.server) == before
     assert_replay(%{c | fixture: recovered})
   end
@@ -440,6 +536,10 @@ defmodule ExGAM.Core.LateObservationTest do
     recovered = Fixture.restart_domain(c.fixture, generation: 8)
     on_exit(fn -> Fixture.stop_process(recovered.server) end)
     before = Sequencer.projection(recovered.server)
+
+    assert {:error, :submission_context_generation_mismatch} =
+             ExGAM.attempt_history(c.scope, c.initial.attempt.ref)
+
     assert {:error, _} = observe(c, %{})
     assert Sequencer.projection(recovered.server) == before
     refute_received {:observed, _, _, _, _, _}
