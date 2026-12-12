@@ -2,7 +2,7 @@
 
 This library hosts the governed kernel and its Domain supervision tree. Spectre continues to own its AgentServer, caller authorization, managed bootstrap policy, ingress, executors, credential integration and result callbacks.
 
-1. Spectre declares ExGAM as a Hex dependency. To test a local change, the host project can select `{:ex_gam, path: "../../personal/ex_gam", override: true}`, with the path relative to its own `mix.exs`.
+1. Spectre declares ExGAM as a Hex dependency. For local integration tests in a sibling Spectre 0.5.1 checkout, run `SPECTRE_EX_GAM_PATH=../ex_gam mix test test/server/managed_operation_test.exs`. Check the resolved version with `mix deps` in the same environment.
 2. At the kernel call sites use `alias ExGAM, as: GAM` or replace qualified `Spectre.GAM.*` references with `ExGAM.*`. Update struct patterns, behaviours, callback types, configured module names and direct registry references together. A struct's module is part of its Elixir type.
 3. Let Mix start the `:ex_gam` application as a dependency. Remove the embedded kernel's child from the Spectre supervision tree when switching over. Keep the host's ledger owner or Repo ahead of any domains using it.
 4. Retain Spectre's host-facing `submit/4`, `revoke/1` and `resolve_duty/4` entry points in its own facade. They send messages to the AgentServer and enforce its caller contract. Underneath, the managed integration calls ExGAM's authenticated domain APIs.
@@ -16,6 +16,16 @@ For offline inspection of a Domain that has not yet reopened, pass its stored
 projection row bytes to `ExGAM.Domain.Projection.Rows.decode_archived/1`. This
 reads rows written by either kernel and returns ExGAM structs. The canonical
 ledger and the stored row bytes stay intact.
+
+### Attempt recovery in Spectre 0.5.1
+
+Spectre's Managed GAM uses `ExGAM.attempt_history/2` when available. It
+consults the host's `observe_effect/3` callback for an uncertain execution and
+binds the resulting receipt to the original Attempt. The application owns the
+external lookup and any business rules. An observed outcome and disposal of a
+Duty are separate decisions. The default ephemeral ledger in Spectre enables
+ETS compression. See [the storage guide](storage.md#ets-table-size) for
+retention and upgrade details.
 
 The outbox example calls the same `ExGAM` facade as a Spectre adapter. [Run the example](../README.md#try-a-governed-operation)
 

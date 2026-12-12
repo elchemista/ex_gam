@@ -116,8 +116,11 @@ defmodule ExGAM.Facade.Access do
   @doc "Allows only timeout overrides; callers cannot replace Domain-owned execution adapters."
   @spec validate_sequencer_options(keyword()) :: :ok | {:error, term()}
   def validate_sequencer_options(opts) do
+    timeout = Keyword.get(opts, :timeout, :infinity)
+
     case Keyword.keys(opts) -- [:timeout] do
-      [] -> :ok
+      [] when timeout == :infinity or (is_integer(timeout) and timeout >= 0) -> :ok
+      [] -> {:error, :invalid_sequencer_timeout}
       unknown -> {:error, {:unknown_sequencer_options, unknown}}
     end
   end

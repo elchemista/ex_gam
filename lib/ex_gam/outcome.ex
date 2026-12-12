@@ -86,6 +86,16 @@ defmodule ExGAM.Outcome do
     end
   end
 
+  @doc false
+  @spec same_receipt?(t(), t()) :: boolean()
+  def same_receipt?(%__MODULE__{} = receipt, %__MODULE__{} = durable) do
+    # The Domain supplies the delivery time. Only an independently identified
+    # receipt can be recognized across calls made at different times.
+    receipt === durable or
+      (receipt.evidence_refs != [] and
+         %{receipt | ref: durable.ref, observed_at: durable.observed_at} === durable)
+  end
+
   @doc "Returns true when Evidence proves that no external effect occurred."
   @spec definitive_no_effect?(t()) :: boolean()
   def definitive_no_effect?(%__MODULE__{status: :definitive_no_effect}), do: true

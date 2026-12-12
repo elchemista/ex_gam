@@ -43,7 +43,7 @@ defmodule ExGAM.Ledger.Store.ETS.Archive do
     :ok
   end
 
-  defp collect(_, _, next, last, _, _, acc) when next > last, do: acc
+  defp collect(_, _, next, last, _, budget, acc) when next > last or budget <= 0, do: acc
 
   defp collect(table, domain, next, last, cutoff, budget, acc) do
     # Never copy a large batch repeatedly while it straddles the boundary.

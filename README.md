@@ -1,6 +1,6 @@
 # ExGAM
 
-ExGAM lets an Elixir application check who may perform an operation, record what it authorized, and track what actually happened. For example, a note-writing service may append to the team outbox. What happens if it asks to write to a private outbox, or if the database stores the note but the reply gets lost? The runnable example covers all three cases.
+ExGAM lets an Elixir application check who may perform an operation, record what it authorized, and track what actually happened. For example, a note-writing service may append to the team outbox. What happens if it asks to write to a private outbox, or if the database stores the note but the reply gets lost? The runnable example covers all three cases and recovers the lost receipt without sending a second write.
 
 [![CI on main](https://github.com/elchemista/ex_gam/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/elchemista/ex_gam/actions/workflows/ci.yml?query=branch%3Amain)
 [![Hex.pm version](https://img.shields.io/hexpm/v/ex_gam?label=Hex.pm)](https://hex.pm/packages/ex_gam)
@@ -20,7 +20,7 @@ Add ExGAM to your application's existing `deps/0` in `mix.exs`.
 ```elixir
 defp deps do
   [
-    {:ex_gam, "~> 0.1.2"}
+    {:ex_gam, "~> 0.1.3"}
   ]
 end
 ```
@@ -33,6 +33,8 @@ mix deps.get
 
 Mix starts the ExGAM OTP application with your application. For a local
 checkout next to your application, use `{:ex_gam, path: "../ex_gam"}` instead.
+Read the package version with `Application.spec(:ex_gam, :vsn)`.
+`ExGAM.version/0` reports the governed runtime API version.
 
 ## Try a governed operation
 
@@ -104,6 +106,32 @@ denied.primary.decision.reasons
 
 `Outbox.Notes.append/5` is an ordinary application function. It puts the text and destination in a Candidate, takes the caller's identity from the authenticated Scope, and calls `ExGAM.propose(scope, candidate)`. Both calls above return `{:ok, result}` because each request received a decision. Use the decision to report a refusal and the observed outcome to report whether a write succeeded. [Application function and executor](examples/outbox.ex)
 
+## Recover a lost reply
+
+The example registers `Outbox.Observer` as the Domain's `:late_observer`. It
+checks the destination, Act reference and text in the stored note. A missing
+record leaves the result uncertain. After a lost reply, the caller uses the
+original Attempt reference.
+
+```elixir
+attempt_ref = uncertain.primary.attempt.ref
+{:ok, receipt} = ExGAM.record_late_observation(scope, attempt_ref, :lookup)
+{:ok, history} = ExGAM.attempt_history(scope, attempt_ref)
+Enum.map(history.outcomes, & &1.status)
+# [:ambiguous, :succeeded]
+```
+
+The observer reads the provider's original timestamp. Redelivering the same
+verified Evidence with the same status, details and correction reference
+returns the existing Outcome. Keep the provider's evidence stable across
+retries. An empty evidence list cannot identify a receipt.
+
+`attempt_history/2` returns the Attempt, its Outcomes in ledger order and
+the Duties directly caused by it. A missing Attempt or one outside this Scope
+returns `{:error, :unknown_attempt}`. The observer never executes the write.
+The Duty remains open for its authorized reviewer. Your application decides
+how to handle it.
+
 ## Embed in a Mix application
 
 Start by [installing ExGAM](#installation).
@@ -124,6 +152,7 @@ Run `mix docs` to build the API reference at `doc/index.html` and `mix test --wa
 | Start and address a domain | `ExGAM.start_domain/3`, `ExGAM.Domain.whereis/1`, `ExGAM.head/1` |
 | Authenticate and open work | `authenticate/3`, `open_scope/3`, `resume_scope/2` on `ExGAM` |
 | Record an observation and propose an effect | `ExGAM.observe/2`, `ExGAM.propose/2`, `ExGAM.Proposal.Result.status/1` |
+| Reconcile and inspect an attempt | `ExGAM.record_late_observation/3`, `ExGAM.attempt_history/2` |
 | Inspect and govern | `ExGAM.view/1`, `authority/1`, `delegate_mandate/3`, `revoke_mandate/3`, `dispose_duty/3` |
 | Read and verify a ledger snapshot | `ExGAM.Ledger.load/2`, `ExGAM.Audit.verify/3` |
 | Define policy and records | `Principal.new/1`, `Mandate.new/1`, `Surface.new/1`, `Genesis.new/1` and the other typed constructors under `ExGAM` |
@@ -232,31 +261,16 @@ ExGAM was extracted from Spectre. Applications can use it directly with their ow
 [![Formal GAM model: four laws proved in Lean 4](https://raw.githubusercontent.com/elchemista/gam/main/docs/badges/lean-laws.svg)](https://github.com/elchemista/gam/blob/main/lean/GAM/Theorems/Consequences.lean)
 [![Formal GAM kernel: step and replay verified](https://raw.githubusercontent.com/elchemista/gam/main/docs/badges/kernel.svg)](https://github.com/elchemista/gam/blob/main/lean/GAM/Kernel.lean)
 
-## Source and license
-
-Derived from `lib/spectre/gam`, its facade, canonical codec and kernel tests at Spectre commit `83daf2425b73f8249b5ea4579a3605e65cbc5134`. The inherited governed runtime API version is 0.4.0, as reported by `ExGAM.version/0`. Distributed under Apache-2.0. [Upstream source](https://github.com/elchemista/spectre/tree/83daf2425b73f8249b5ea4579a3605e65cbc5134/lib/spectre/gam) · [License](LICENSE)
-
-### Inspecting an attempted effect
-
-`ExGAM.attempt_history(scope, attempt_ref)` reads one scoped Attempt, its
-Outcomes and the Duties caused by that Attempt. An inaccessible or missing
-Attempt returns `{:error, :unknown_attempt}`. The query is read-only. A later
-receipt can establish what happened while an independent Duty remains open.
-
 ### Comparing the formal refund examples
 
-With [GAM](https://github.com/elchemista/gam/tree/0d65278d188223728aaa9802fbb518fde3e7e53d)
-in a sibling checkout, run the shared scenarios through the OTP domain.
+Run the [shared profile](docs/conformance.md) against the pinned GAM checkout.
+When the Lean runner is built, the suite compares every command prefix.
+The guide describes what the two kernels measure differently.
 
 ```sh
 GAM_FORMAL_PATH=../gam mix test test/gam/core/formal_vectors_test.exs
 ```
 
-The tests use the upstream vector expander. They compare admission decisions
-and remaining capacity for `exact_budget`, and retention of an unresolved
-obligation after revocation for `uncertain`. The formal model counts a cost as
-spent at admission. ExGAM distinguishes the reserved amount at admission from
-the suspended amount after an ambiguous execution. The tests compare the
-unavailable amount at each boundary. Evidence in the OTP fixture comes from
-its payment adapter. These comparisons cover two shared invariants and do
-not establish full equivalence of the kernels.
+## Source and license
+
+Derived from `lib/spectre/gam`, its facade, canonical codec and kernel tests at Spectre commit `83daf2425b73f8249b5ea4579a3605e65cbc5134`. The inherited governed runtime API version is 0.4.0, as reported by `ExGAM.version/0`. Distributed under Apache-2.0. [Upstream source](https://github.com/elchemista/spectre/tree/83daf2425b73f8249b5ea4579a3605e65cbc5134/lib/spectre/gam) · [License](LICENSE)
