@@ -1,7 +1,7 @@
 defmodule ExGAM.MixProject do
   use Mix.Project
 
-  @version "0.1.3"
+  @version "0.1.2"
   @homepage_url "https://spectre.guide/en/governed-act-model"
   @source_url "https://github.com/elchemista/ex_gam"
 
@@ -25,7 +25,7 @@ defmodule ExGAM.MixProject do
       dialyzer: [plt_ignore_apps: [:ex_gam], flags: [:no_opaque]],
       docs: [
         main: "readme",
-        source_ref: @version,
+        source_ref: "v#{@version}",
         assets: %{"examples" => "examples"},
         extras: [
           "README.md",

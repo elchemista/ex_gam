@@ -273,6 +273,18 @@ defmodule ExGAM.Canonical.Codec do
          do: {:ok, [<<tag, byte_size(value)::unsigned-big-32>>, value], context}
   end
 
+  # Each decimal digit fits in four bits. Reject a definite overflow before
+  # formatting a large integer. The scalar encoder still checks the exact size.
+  defp check_integer_size(_value, %{profile: :general}), do: :ok
+
+  defp check_integer_size(value, %{used_bytes: used, max_bytes: limit}) do
+    digits = limit - used - 5
+
+    if digits > 0 and Bitwise.bsr(value, 4 * digits) in [0, -1],
+      do: :ok,
+      else: {:error, {:canonical_value_too_large, limit + 1, limit}}
+  end
+
   @spec header(binary()) :: {:ok, binary()} | {:error, reason()}
   defp header(<<@magic, @version, payload::binary>>), do: {:ok, payload}
 
@@ -291,8 +303,9 @@ defmodule ExGAM.Canonical.Codec do
   defp encode_term(true, context, _path, _depth), do: scalar(<<@tag_true>>, context)
 
   defp encode_term(value, context, _path, _depth) when is_integer(value) do
-    encoded = Integer.to_string(value)
-    sized_scalar(@tag_integer, encoded, context)
+    with :ok <- check_integer_size(value, context) do
+      sized_scalar(@tag_integer, Integer.to_string(value), context)
+    end
   end
 
   defp encode_term(value, context, path, _depth) when is_float(value) do

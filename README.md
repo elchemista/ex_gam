@@ -15,14 +15,21 @@ ExGAM lets an Elixir application check who may perform an operation, record what
 
 ## Installation
 
-Add ExGAM to your application's existing `deps/0` in `mix.exs`.
+ExGAM 0.1.2 requires Elixir 1.19 or later. Add the Hex dependency to your
+application's existing `deps/0` in `mix.exs`.
 
 ```elixir
 defp deps do
   [
-    {:ex_gam, "~> 0.1.3"}
+    {:ex_gam, "~> 0.1.2"}
   ]
 end
+```
+
+To install the same release directly from GitHub, use this dependency in its place.
+
+```elixir
+{:ex_gam, github: "elchemista/ex_gam", tag: "v0.1.2"}
 ```
 
 From your application directory, fetch the dependency.
@@ -34,7 +41,16 @@ mix deps.get
 Mix starts the ExGAM OTP application with your application. For a local
 checkout next to your application, use `{:ex_gam, path: "../ex_gam"}` instead.
 Read the package version with `Application.spec(:ex_gam, :vsn)`.
-`ExGAM.version/0` reports the governed runtime API version.
+The governed runtime API stays at `0.4.0`, as reported by `ExGAM.version/0`.
+
+### Upgrading from 0.1.1
+
+Version 0.1.2 adds [Domain event handlers](#react-to-decisions-approvals-and-errors),
+[Attempt history and safe receipt retries](#recover-a-lost-reply), and optional
+compression for older ETS batches. The ETS table layout has changed. Drain
+work before restarting an ETS owner because stopping it discards its ledger.
+Use a durable store for history that must survive a restart.
+[Storage and upgrade notes](docs/storage.md#ets-table-size) · [Changelog](CHANGELOG.md)
 
 ## Try a governed operation
 

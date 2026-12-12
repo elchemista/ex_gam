@@ -23,9 +23,9 @@ defmodule ExGAM.Core.CanonicalBoundaryTest do
       assert {:error, {:invalid_canonical_binary, _}} = Value.decode(value)
     end
 
-    port = Port.open({:spawn, "true"}, [])
+    # Only the term type matters. A short-lived OS process can exit before Port.close/1.
+    port = :erlang.list_to_port(~c"#Port<0.0>")
     assert {:error, {:unsupported_canonical_value, [], :port}} = Value.encode(port)
-    Port.close(port)
 
     counterfeit = %{__struct__: BrokenStruct}
 
@@ -60,6 +60,19 @@ defmodule ExGAM.Core.CanonicalBoundaryTest do
 
       assert used > limit
       assert limit == size - 1
+    end
+  end
+
+  test "integer preflight respects the remaining bytes and the sign" do
+    for value <- [0, -1, 15, -16, Integer.pow(10, 500), -Integer.pow(10, 500)] do
+      term = {"prefix", value}
+      encoded = ExGAM.Canonical.Codec.encode!(term)
+      exact = byte_size(encoded)
+      assert {:ok, ^encoded} = Value.encode(term, max_bytes: exact)
+      limit = exact - 1
+
+      assert {:error, {:canonical_value_too_large, ^exact, ^limit}} =
+               Value.encode(term, max_bytes: limit)
     end
   end
 

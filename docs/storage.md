@@ -46,7 +46,7 @@ plain tables. Set it explicitly to select a different policy. A cold read
 returns the original fields, references and digests.
 The table retains the full audit history. Choose a durable backend for
 long-lived Domains and recovery across owner failures. Recreate volatile
-owners when upgrading from the per-Entry layout in 0.1.2. Stopping an ETS
+owners when upgrading from the per-Entry layout in 0.1.1. Stopping an ETS
 owner discards its ledger. Drain ephemeral work before upgrading and use a
 persistent store for history that must survive a restart.
 

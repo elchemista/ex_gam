@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.3
+## 0.1.2
 
 - Read a single scoped Attempt with `ExGAM.attempt_history/2`. Outcomes and
   directly caused Duties follow ledger order. The query uses existing indexes.
@@ -11,11 +11,10 @@
   input buffers. With compression enabled, keep at least 1,000 recent revisions
   per Domain by default and archive older complete batches in lossless pages.
   Sequential replay reuses one page. [Storage and upgrade notes](docs/storage.md#ets-table-size).
+- Reject integers that clearly exceed the remaining wire size before converting
+  them to decimal. Valid encodings and digests stay unchanged.
 - Compare shared scenarios with the pinned [GAM profile](docs/conformance.md).
   The governed runtime API remains at 0.4.0.
-
-## 0.1.2
-
 - Deliver typed Domain events and failures to a callback, an event handler or Phoenix PubSub. Proposal callbacks can propagate a delivery failure with the original reply.
 
 ## 0.1.1
